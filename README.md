@@ -11,6 +11,8 @@ Private business workspace for Summer Preloved. Responsive dark blue UI with yel
 
 New Sites are owner private. The first authenticated visitor becomes the owner only while the Site is private and the member table is empty. Add employee emails in **Team & Access** and grant those accounts access to the Site before they can sign in.
 
+For a client review, add their sign-in email as **Client Viewer** in Team & Access, then invite that email in the Site's Share settings. The viewer can inspect operational samples but cannot change records; customer contact details, product capital, payroll, internal notes, and payment proofs are withheld by the API.
+
 The first owner visit loads clearly labeled demonstration data once. Settings can remove all demo records together and prevent automatic reloading. The owner can load them again manually. The cleanup refuses to delete demo products or customers if a real order references them.
 
 ## Financial definitions

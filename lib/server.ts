@@ -41,6 +41,7 @@ export const allowed = (m: Member, scope: string) => {
     "Live Seller": ["dashboard","inventory-read","orders","reports"],
     Warehouse: ["dashboard","inventory","orders-read","returns-read"],
     Accounting: ["dashboard","payments","cod","expenses","reports","returns-read"],
+    "Client Viewer": ["dashboard","orders-read","inventory-read","customers-read","payments-read","cod-read","returns-read","reports-read"],
   };
   return (base[m.role] || []).includes(scope) || (JSON.parse(m.permissions || "[]") as string[]).includes(scope);
 };

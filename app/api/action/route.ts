@@ -29,7 +29,7 @@ export async function POST(request: Request) {
     concern:"concerns", concernStatus:"concerns", invoiceTemplate:"owner",
     seedDemo:"owner", clearDemo:"owner",
   };
-  if (!scope[action] || !(scope[action]==="owner" ? m.role==="Owner" : allowed(m,scope[action]) || action==="attendance" && !!m)) return bad("You do not have permission for this action.",403);
+  if (!scope[action] || !(scope[action]==="owner" ? m.role==="Owner" : allowed(m,scope[action]) || action==="attendance" && m.role!=="Client Viewer")) return bad("You do not have permission for this action.",403);
   try {
     const t=now(), id=uid();
     switch(action) {
@@ -235,11 +235,11 @@ export async function POST(request: Request) {
       case "member": {
         const email=required(body.email,"Email",200).toLowerCase();
         if(!email.includes("@")) throw new Error("Enter a valid email.");
-        const role=oneOf(body.role,["Admin","Live Seller","Warehouse","Accounting"],"role");
-        const permissions=Array.isArray(body.permissions)?body.permissions.filter(x=>["cod","payroll","expenses","reports","inventory","orders","payments","customers","returns","concerns"].includes(String(x))):[];
+        const role=oneOf(body.role,["Admin","Live Seller","Warehouse","Accounting","Client Viewer"],"role");
+        const permissions=role==="Client Viewer"?[]:Array.isArray(body.permissions)?body.permissions.filter(x=>["cod","payroll","expenses","reports","inventory","orders","payments","customers","returns","concerns"].includes(String(x))):[];
         await batch([
           db().prepare("INSERT INTO members (id,email,name,role,active,permissions,salary_type,salary_rate,created_at) VALUES (?,?,?,?,1,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,role=excluded.role,active=1,permissions=excluded.permissions,salary_type=excluded.salary_type,salary_rate=excluded.salary_rate")
-            .bind(id,email,required(body.name,"Name"),role,JSON.stringify(permissions),oneOf(body.salaryType,["daily","monthly"],"salary type"),amount(body.salaryRate,true),t),
+            .bind(id,email,required(body.name,"Name"),role,JSON.stringify(permissions),role==="Client Viewer"?"daily":oneOf(body.salaryType,["daily","monthly"],"salary type"),role==="Client Viewer"?0:amount(body.salaryRate,true),t),
           auditRow(m,"member.saved",email,role),
         ]);
         break;
