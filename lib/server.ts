@@ -10,6 +10,7 @@ export const now = () => new Date().toISOString();
 export const uid = () => crypto.randomUUID();
 export const money = (v: unknown) => Math.round(Number(v || 0) * 100) / 100;
 export const amount = (v: unknown, allowZero = false) => {
+  if (allowZero && (v === undefined || v === null || v === "")) return 0;
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0 || (!allowZero && n === 0) || n > 1000000000) throw new Error("Enter a valid amount.");
   return money(n);

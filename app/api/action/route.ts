@@ -17,6 +17,7 @@ const auditRow = (m:{email:string}, action:string,target:string,detail="")=>audi
 export async function POST(request: Request) {
   const m = await member();
   if (!m) return bad("Access is restricted.",403);
+  if (m.role === "Client Viewer") return bad("Client Viewer access is read only.",403);
   let body: Data;
   try { body = await request.json() as Data; } catch { return bad("Invalid request."); }
   const action = String(body.action||"");
@@ -194,11 +195,17 @@ export async function POST(request: Request) {
         break;
       }
       case "remittance": {
-        const c=await item<{id:string}>("SELECT id FROM cod WHERE id=?",body.codId);
+        const c=await item<{id:string,expected:number,order_id:string}>("SELECT id,expected,order_id FROM cod WHERE id=?",body.codId);
         if(!c) throw new Error("COD record not found.");
+        const o=await item<{status:string}>("SELECT status FROM orders WHERE id=?",c.order_id);
+        if(o?.status!=="Delivered") throw new Error("Only delivered parcels can receive a COD remittance.");
+        const prior=await item<{total:number}>("SELECT coalesce(sum(amount+deduction),0) AS total FROM remittances WHERE cod_id=?",c.id);
+        const cash=amount(body.amount,true), deduction=amount(body.deduction,true);
+        if(cash+deduction<=0) throw new Error("Enter a remitted amount or courier deduction.");
+        if(cash+deduction>money(c.expected-nvalue(prior?.total))+0.001) throw new Error("Remittance exceeds the outstanding COD amount.");
         await batch([
           db().prepare("INSERT INTO remittances (id,cod_id,amount,deduction,reference,proof_key,date,actor,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
-            .bind(id,c.id,amount(body.amount,true),amount(body.deduction,true),str(body.reference,100),str(body.proofKey,200)||null,required(body.date,"Remittance date",20),m.email,t),
+            .bind(id,c.id,cash,deduction,str(body.reference,100),str(body.proofKey,200)||null,required(body.date,"Remittance date",20),m.email,t),
           auditRow(m,"cod.remittance",c.id),
         ]);
         break;
@@ -225,6 +232,7 @@ export async function POST(request: Request) {
       }
       case "expense": {
         const kind=oneOf(body.kind,["expense","capital","owner withdrawal","payable"],"entry type");
+        if(m.role!=="Owner" && kind!=="expense") throw new Error("Only the owner can record capital, payables or withdrawals.");
         await batch([
           db().prepare("INSERT INTO expenses (id,date,category,description,amount,kind,receipt_key,actor,created_at) VALUES (?,?,?,?,?,?,?, ?,?)")
             .bind(id,required(body.date,"Date",20),required(body.category,"Category",80),required(body.description,"Description",500),amount(body.amount),kind,str(body.receiptKey,200)||null,m.email,t),
