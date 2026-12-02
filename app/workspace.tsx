@@ -40,7 +40,7 @@ function exportCSV(name:string,headers:string[],data:(string|number)[][]) {
  const a=document.createElement("a");a.href=url;a.download=`summer-os-${name}-${today()}.csv`;a.click();URL.revokeObjectURL(url);
 }
 export default function Workspace() {
- const [data,setData]=useState<State|null>(null),[view,setView]=useState("Dashboard"),[dialog,setDialog]=useState(""),[form,setForm]=useState<Row>({}),[error,setError]=useState(""),[notice,setNotice]=useState(""),[loading,setLoading]=useState(false),[search,setSearch]=useState(""),[period,setPeriod]=useState("month"),[from,setFrom]=useState(""),[to,setTo]=useState(""),[mobile,setMobile]=useState(false);
+ const [data,setData]=useState<State|null>(null),[view,setView]=useState("Dashboard"),[dialog,setDialog]=useState(""),[form,setForm]=useState<Row>({}),[error,setError]=useState(""),[notice,setNotice]=useState(""),[loading,setLoading]=useState(false),[search,setSearch]=useState(""),[period,setPeriod]=useState("week"),[from,setFrom]=useState(""),[to,setTo]=useState(""),[mobile,setMobile]=useState(false);
  const refresh=useCallback(async()=>{try{const res=await fetch("/api/state",{cache:"no-store"}),json=await res.json() as State;if(!res.ok)throw Error(json.error||"Could not load records.");setData(json);setError("");}catch(e){setError((e as Error).message)}},[]);
  useEffect(()=>{refresh();const timer=setInterval(refresh,15000);return()=>clearInterval(timer)},[refresh]);
  const me=data?.me||{},owner=me.role==="Owner";
