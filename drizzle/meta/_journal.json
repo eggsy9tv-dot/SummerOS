@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796179999360,
+      "tag": "0000_broken_whiplash",
+      "breakpoints": true
+    }
+  ]
+}
