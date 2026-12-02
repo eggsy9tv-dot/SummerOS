@@ -10,6 +10,7 @@ const number = (v:unknown) => {
   if(!Number.isInteger(n)||n<0||n>1000000) throw new Error("Enter a valid quantity.");
   return n;
 };
+const nvalue = (v:unknown) => Number(v)||0;
 const auditRow = (m:{email:string}, action:string,target:string,detail="")=>audit(m.email,action,target,detail);
 
 export async function POST(request: Request) {
@@ -20,8 +21,8 @@ export async function POST(request: Request) {
   const action = String(body.action||"");
   const scope: Record<string,string> = {
     product:"inventory", stock:"inventory", customer:"customers", restrict:"customers",
-    order:"orders", orderStatus:"orders", payment:"payments", verifyPayment:"payments",
-    codUpdate:"cod", remittance:"cod", expense:"expenses", member:"owner",
+    order:"orders", orderStatus:"orders", packed:"orders-read", payment:"payments", verifyPayment:"payments",
+    codUpdate:"cod", remittance:"cod", bulkRemittance:"cod", expense:"expenses", member:"owner",
     attendance:"attendance", attendanceCorrection:"owner", payroll:"payroll",
     releasePayroll:"payroll", return:"returns", approveReturn:"owner",
     concern:"concerns", concernStatus:"concerns", invoiceTemplate:"owner",
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
       case "customer": {
         await batch([
           db().prepare("INSERT INTO customers (id,name,facebook,phone,address,restricted,notes,created_at) VALUES (?,?,?,?,?,0,?,?)")
-            .bind(id,required(body.name,"Customer name"),str(body.facebook),str(body.phone,40),str(body.address,500),str(body.notes,1000),t),
+            .bind(id,required(body.name,"Customer name"),str(body.facebook),required(body.phone,"Contact number",40),required(body.address,"Shipping address",500),str(body.notes,1000),t),
           auditRow(m,"customer.created",id),
         ]);
         break;
@@ -70,8 +71,9 @@ export async function POST(request: Request) {
         break;
       }
       case "order": {
-        const customer=await item<{id:string,restricted:number}>("SELECT id,restricted FROM customers WHERE id=?",body.customerId);
+        const customer=await item<{id:string,restricted:number,address:string,phone:string}>("SELECT id,restricted,address,phone FROM customers WHERE id=?",body.customerId);
         if(!customer) throw new Error("Choose a customer.");
+        if(!customer.address||!customer.phone) throw new Error("Customer contact number and complete shipping address are required.");
         if(customer.restricted && m.role!=="Owner") throw new Error("Restricted customer. Owner review required.");
         const lines=Array.isArray(body.lines)?body.lines as Data[]:[];
         if(!lines.length||lines.length>30) throw new Error("Add at least one product.");
@@ -114,6 +116,10 @@ export async function POST(request: Request) {
         if(!o) throw new Error("Order not found.");
         const status=oneOf(body.status,["Confirmed","Paid","Shipped","Delivered","Cancelled","RTS"],"status");
         if(["Cancelled","RTS"].includes(o.status)) throw new Error("A closed order cannot be changed.");
+        if(status==="Paid") {
+          const verified=await item<{total:number}>("SELECT coalesce(sum(amount),0) AS total FROM payments WHERE order_id=? AND status='Verified'",o.id);
+          if((verified?.total||0)<o.total) throw new Error("Verify the full payment before marking this order Paid.");
+        }
         if(status==="Shipped" && !str(body.tracking)) throw new Error("Enter a tracking number.");
         if(status==="RTS" && !["Shipped","Delivered"].includes(o.status)) throw new Error("Only shipped orders can be marked RTS.");
         const stmts:D1PreparedStatement[]=[
@@ -133,6 +139,14 @@ export async function POST(request: Request) {
         await batch(stmts);
         break;
       }
+      case "packed": {
+        const o=await item<{id:string,ref:string,status:string}>("SELECT id,ref,status FROM orders WHERE id=?",body.orderId);
+        if(!o||["Cancelled","RTS","Delivered"].includes(o.status)) throw new Error("Order is not awaiting packing.");
+        const packed=await item<{id:string}>("SELECT id FROM audit WHERE action='order.packed' AND target=?",o.ref);
+        if(packed) throw new Error("Order already marked packed.");
+        await auditRow(m,"order.packed",o.ref).run();
+        break;
+      }
       case "payment": {
         const o=await item<{id:string,status:string}>("SELECT id,status FROM orders WHERE id=?",body.orderId);
         if(!o||["Cancelled","RTS"].includes(o.status)) throw new Error("Choose an active order.");
@@ -147,9 +161,14 @@ export async function POST(request: Request) {
         const p=await item<{id:string,status:string,order_id:string,amount:number}>("SELECT * FROM payments WHERE id=?",body.paymentId);
         if(!p||p.status!=="Pending") throw new Error("Payment is no longer pending.");
         const next=body.verified?"Verified":"Rejected";
+        const o=await item<{total:number,payment_mode:string,status:string}>("SELECT total,payment_mode,status FROM orders WHERE id=?",p.order_id);
+        const existing=await item<{total:number}>("SELECT coalesce(sum(amount),0) AS total FROM payments WHERE order_id=? AND status='Verified'",p.order_id);
+        if(next==="Verified"&&o&&nvalue(existing?.total)+p.amount>o.total+0.001) throw new Error("Verified payments exceed the order total.");
+        const fullyPaid=next==="Verified"&&o?.payment_mode!=="COD"&&o?.status==="Confirmed"&&nvalue(existing?.total)+p.amount>=nvalue(o?.total);
         await batch([
           db().prepare("UPDATE payments SET status=?,verified_by=? WHERE id=?").bind(next,m.email,p.id),
           db().prepare("UPDATE cod SET expected=max(0,expected-?) WHERE order_id=? AND ?='Verified'").bind(p.amount,p.order_id,next),
+          ...(fullyPaid?[db().prepare("UPDATE orders SET status='Paid' WHERE id=?").bind(p.order_id)]:[]),
           auditRow(m,"payment.reviewed",p.id,next),
         ]);
         break;
@@ -171,6 +190,26 @@ export async function POST(request: Request) {
             .bind(id,c.id,amount(body.amount,true),amount(body.deduction,true),str(body.reference,100),str(body.proofKey,200)||null,required(body.date,"Remittance date",20),m.email,t),
           auditRow(m,"cod.remittance",c.id),
         ]);
+        break;
+      }
+      case "bulkRemittance": {
+        const ids=Array.isArray(body.codIds)?body.codIds.map(String).slice(0,100):[];
+        if(!ids.length) throw new Error("Select delivered parcels.");
+        const date=required(body.date,"Remittance date",20),ref=str(body.reference,100);
+        const stmts:D1PreparedStatement[]=[];
+        for(const cid of ids) {
+          const c=await item<{id:string,expected:number,order_id:string}>("SELECT * FROM cod WHERE id=?",cid);
+          if(!c) throw new Error("A COD record was not found.");
+          const o=await item<{status:string}>("SELECT status FROM orders WHERE id=?",c.order_id);
+          if(o?.status!=="Delivered") throw new Error("Bulk remittance requires delivered parcels.");
+          const prior=await item<{total:number}>("SELECT coalesce(sum(amount+deduction),0) AS total FROM remittances WHERE cod_id=?",cid);
+          const remaining=money(c.expected-nvalue(prior?.total));
+          if(remaining<=0) throw new Error("A selected parcel is already fully remitted.");
+          stmts.push(db().prepare("INSERT INTO remittances (id,cod_id,amount,deduction,reference,date,actor,created_at) VALUES (?,?,?,0,?,?,?,?)")
+            .bind(uid(),cid,remaining,ref,date,m.email,t));
+          stmts.push(auditRow(m,"cod.bulk_remittance",cid,ref));
+        }
+        await batch(stmts);
         break;
       }
       case "expense": {
@@ -234,8 +273,9 @@ export async function POST(request: Request) {
         break;
       }
       case "return": {
-        const o=await item<{id:string}>("SELECT id FROM orders WHERE id=?",body.orderId);
+        const o=await item<{id:string,total:number}>("SELECT id,total FROM orders WHERE id=?",body.orderId);
         if(!o) throw new Error("Order not found.");
+        if(amount(body.amount,true)>o.total) throw new Error("Refund exceeds the order total.");
         await batch([
           db().prepare("INSERT INTO returns (id,order_id,kind,reason,amount,shipping_cost,status,inventory_restored,evidence_key,note,created_at) VALUES (?,?,?,?,?,?,'Pending',0,?,?,?)")
             .bind(id,o.id,oneOf(body.kind,["Refund","Return","RTS","Replacement"],"return type"),required(body.reason,"Reason",500),amount(body.amount,true),amount(body.shippingCost,true),str(body.evidenceKey,200)||null,str(body.note,1000),t),

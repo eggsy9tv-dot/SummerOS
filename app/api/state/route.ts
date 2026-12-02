@@ -25,7 +25,7 @@ export async function GET() {
     payroll: user.role === "Owner" || can("payroll") ? await q("SELECT * FROM payroll ORDER BY period_end DESC LIMIT 500") : await db().prepare("SELECT * FROM payroll WHERE member_id=? ORDER BY period_end DESC LIMIT 100").bind(user.id).all().then(r=>r.results),
     returns: can("returns") || can("returns-read") ? await q("SELECT * FROM returns ORDER BY created_at DESC LIMIT 500") : [],
     concerns: can("concerns") ? await q("SELECT * FROM concerns ORDER BY created_at DESC LIMIT 500") : [],
-    audit: user.role === "Owner" ? await q("SELECT * FROM audit ORDER BY created_at DESC LIMIT 200") : [],
+    audit: user.role === "Owner" ? await q("SELECT * FROM audit ORDER BY created_at DESC LIMIT 500") : user.role === "Warehouse" ? await q("SELECT * FROM audit WHERE action='order.packed' ORDER BY created_at DESC LIMIT 500") : [],
     settings: can("orders") ? await q("SELECT * FROM settings") : [],
     serverTime: new Date().toISOString(),
   }, {headers:{"Cache-Control":"no-store"}});
