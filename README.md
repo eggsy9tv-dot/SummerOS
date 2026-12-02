@@ -11,6 +11,8 @@ Private business workspace for Summer Preloved. Responsive dark blue UI with yel
 
 New Sites are owner private. The first authenticated visitor becomes the owner only while the Site is private and the member table is empty. Add employee emails in **Team & Access** and grant those accounts access to the Site before they can sign in.
 
+The first owner visit loads clearly labeled demonstration data once. Settings can remove all demo records together and prevent automatic reloading. The owner can load them again manually. The cleanup refuses to delete demo products or customers if a real order references them.
+
 ## Financial definitions
 
 Sales exclude cancelled and RTS orders and approved refunds. Actual cash received is verified payments plus courier remittances less approved refunds. Outstanding COD subtracts verified down payments and recorded remittances and deductions. Product capital is charged through cost of boxes sold; capital purchase entries and owner withdrawals do not reduce operating profit.

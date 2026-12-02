@@ -1,9 +1,11 @@
 import { allowed, bad, db, member } from "@/lib/server";
+import { seedDemoData } from "@/lib/demo";
 
 export const dynamic = "force-dynamic";
 export async function GET() {
   const user = await member();
   if (!user) return bad("Access is restricted. Ask the owner to add your account.", 403);
+  if (user.role === "Owner") await seedDemoData(user.email, true);
   const q = async (sql: string) => (await db().prepare(sql).all()).results;
   const can = (scope: string) => allowed(user, scope);
   const rawOrders = can("orders") || can("orders-read") ? await q("SELECT * FROM orders ORDER BY created_at DESC LIMIT 1000") : [];

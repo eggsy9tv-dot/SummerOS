@@ -1,4 +1,5 @@
 import { allowed, amount, audit, bad, db, member, money, now, oneOf, required, str, uid } from "@/lib/server";
+import { clearDemoData, seedDemoData } from "@/lib/demo";
 
 export const dynamic = "force-dynamic";
 type Data = Record<string, unknown>;
@@ -26,11 +27,21 @@ export async function POST(request: Request) {
     attendance:"attendance", attendanceCorrection:"owner", payroll:"payroll",
     releasePayroll:"payroll", return:"returns", approveReturn:"owner",
     concern:"concerns", concernStatus:"concerns", invoiceTemplate:"owner",
+    seedDemo:"owner", clearDemo:"owner",
   };
   if (!scope[action] || !(scope[action]==="owner" ? m.role==="Owner" : allowed(m,scope[action]) || action==="attendance" && !!m)) return bad("You do not have permission for this action.",403);
   try {
     const t=now(), id=uid();
     switch(action) {
+      case "seedDemo": {
+        await seedDemoData(m.email);
+        break;
+      }
+      case "clearDemo": {
+        if (body.confirm !== "REMOVE") throw new Error("Type REMOVE to confirm sample data removal.");
+        await clearDemoData(m.email);
+        break;
+      }
       case "product": {
         const code=required(body.code,"Product code",40).toUpperCase();
         await batch([
