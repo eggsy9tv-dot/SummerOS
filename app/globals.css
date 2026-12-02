@@ -51,3 +51,16 @@ h1{font-size:clamp(25px,3vw,36px);margin:0;letter-spacing:-.035em}h2{font-size:1
   @media(max-width:380px){.metricgrid{grid-template-columns:1fr 1fr}.dashboard-hero h1{font-size:30px}.metric .value{font-size:17px}}
   @media(prefers-reduced-motion:reduce){.nav,.btn,.metric,.sidebar{transition:none!important}.nav:hover,.btn:hover,.metric:hover{transform:none!important}}
 }
+
+@media screen {
+  .dashboard-hero{min-height:305px;margin-bottom:14px;background:linear-gradient(90deg,#0c2545d9 0%,#0c2545b8 29%,#0c254550 48%,transparent 70%),url('/images/summer-preloved-hero.png') center 53% / cover no-repeat;box-shadow:0 18px 50px #03152870,inset 0 1px 0 #ffffff22}
+  .dashboard-hero:before,.dashboard-hero:after,.hero-sun{display:none}
+  .dashboard-hero .hero-copy{max-width:490px}.dashboard-hero p{color:#e7eff9;text-shadow:0 2px 15px #04172c}
+  .dashboard-toolbar{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:17px;padding:11px 16px;border:1px solid #41607b8f;border-radius:14px;background:#122d47}
+  .dashboard-toolbar>span{color:#d5e4ed;font-size:13px;font-weight:750;white-space:nowrap}.dashboard-toolbar .actions{justify-content:flex-end}
+  .metric .icon{width:46px;height:46px;padding:4px;background:color-mix(in srgb,var(--accent) 13%,transparent);border:1px solid color-mix(in srgb,var(--accent) 20%,transparent)}
+  .generated-icon{display:block;width:100%;height:100%;background-image:url('/images/summer-dashboard-icons.png');background-repeat:no-repeat;background-size:400% 200%;filter:drop-shadow(0 1px 1px #071b3155)}
+  .icon-0{background-position:0% 0%}.icon-1{background-position:33.333% 0%}.icon-2{background-position:66.667% 0%}.icon-3{background-position:100% 0%}
+  .icon-4{background-position:0% 100%}.icon-5{background-position:33.333% 100%}.icon-6{background-position:66.667% 100%}.icon-7{background-position:100% 100%}
+  @media(max-width:760px){.dashboard-hero{min-height:290px;background-position:58% center}.dashboard-hero .hero-copy{max-width:250px}.dashboard-hero:after{display:block;background:linear-gradient(90deg,#0b2447ba,transparent 80%)}.dashboard-toolbar{align-items:stretch;flex-direction:column;gap:8px;padding:12px}.dashboard-toolbar .actions{display:grid;grid-template-columns:1fr 1fr;justify-content:stretch}.dashboard-toolbar .filter:first-child{grid-column:1/-1}.dashboard-toolbar .filter{width:100%;min-width:0}.metric .icon{width:40px;height:40px;padding:3px}}
+}

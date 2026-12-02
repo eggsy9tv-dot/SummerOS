@@ -29,8 +29,15 @@ function Status({value}:{value:string}) {
 function Table({headers,rows,empty="No records yet."}:{headers:string[],rows:React.ReactNode[][],empty?:string}) {
  return <div className="tablebox">{rows.length?<table className="table"><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{c}</td>)}</tr>)}</tbody></table>:<div className="empty"><strong>Nothing here yet</strong>{empty}</div>}</div>;
 }
+const artIcon: Record<string,number> = {
+ "Total sales":0,"Actual payments received":1,"Outstanding COD":2,"Boxes sold":3,
+ "Total capital in sales":4,"Gross profit":5,"Net profit":6,"Operating expenses":7,
+ "Available boxes":3,"Pending shipments":2,"Verified received":1,"Pending verification":1,
+ "Expected outstanding":2,"Remitted cash":1,"Capital purchases":4,"Payables":7,"Owner withdrawals":7,
+};
 function Metric({label,value,sub,color="#f7d462",icon}:{label:string,value:string,sub?:string,color?:string,icon:string}) {
- return <div className="metric" style={{"--accent":color} as React.CSSProperties}><div className="icon">{icon}</div><div className="label">{label}</div><div className="value">{value}</div><div className="sub">{sub||" "}</div></div>;
+ const art = artIcon[label];
+ return <div className="metric" style={{"--accent":color} as React.CSSProperties}><div className="icon">{art === undefined ? icon : <span className={`generated-icon icon-${art}`} aria-hidden="true"/>}</div><div className="label">{label}</div><div className="value">{value}</div><div className="sub">{sub||" "}</div></div>;
 }
 function Field({label,name,value,onChange,type="text",options,placeholder,required=false,step,rows}:{label:string,name:string,value:any,onChange:(name:string,value:any)=>void,type?:string,options?:string[],placeholder?:string,required?:boolean,step?:string,rows?:number}) {
  return <label className="field"><span>{label}</span>{options?<select className="input" value={value??""} onChange={e=>onChange(name,e.target.value)} required={required}><option value="">Select {label.toLowerCase()}</option>{options.map(v=><option key={v} value={v}>{v}</option>)}</select>:rows?<textarea className="input" rows={rows} value={value??""} onChange={e=>onChange(name,e.target.value)} placeholder={placeholder} required={required}/>:<input className="input" type={type} step={step|| (type==="number"?"0.01":undefined)} value={value??""} onChange={e=>onChange(name,e.target.value)} placeholder={placeholder} required={required}/>}</label>;
@@ -107,7 +114,7 @@ export default function Workspace() {
  const visibleNav=nav.filter(([,label])=>!scope[label]||has(scope[label])||me.role==="Client Viewer"&&["Orders","Inventory","Payments","COD Tracking","Customers","Returns & RTS","Reports"].includes(label));
  const chartDays=Array.from({length:7},(_,i)=>{const d=new Date(Date.now()-(6-i)*86400000).toISOString().slice(0,10);return {date:d,total:orders.filter(o=>active(o)&&o.created_at?.slice(0,10)===d).reduce((s,o)=>s+n(o.total),0)}});
  const maxChart=Math.max(1,...chartDays.map(d=>d.total));
- const dashboard=<><div className="dashboard-hero"><div className="hero-copy"><div className="eyebrow">SUMMER PRELOVED / BUSINESS PULSE</div><h1>Good day, {me.name?.split(" ")[0]||"team"} <span className="sun-spark" aria-hidden="true">✳</span></h1><p>Your business at a glance. Updated across devices every 15 seconds.</p><div className="hero-meta"><span className="live-dot"/> Your shop, in focus</div></div><div className="hero-sun" aria-hidden="true"><span/></div><div className="hero-filter"><span>VIEWING PERIOD</span><Filter/></div></div>
+ const dashboard=<><div className="dashboard-hero"><div className="hero-copy"><div className="eyebrow">SUMMER PRELOVED / BUSINESS PULSE</div><h1>Good day, {me.name?.split(" ")[0]||"team"} <span className="sun-spark" aria-hidden="true">✳</span></h1><p>Your business at a glance. Updated across devices every 15 seconds.</p><div className="hero-meta"><span className="live-dot"/> Your shop, in focus</div></div><div className="hero-sun" aria-hidden="true"><span/></div></div><div className="dashboard-toolbar"><span>Viewing period</span><Filter/></div>
   <div className="metricgrid">
    <Metric label="Total sales" value={pesos(grossSales-refunds)} sub="Confirmed orders in selected period" color="var(--yellow)" icon="₱"/>
    <Metric label="Actual payments received" value={pesos(received)} sub="Verified payments + COD remitted" color="var(--green)" icon="↗"/>
