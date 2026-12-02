@@ -104,5 +104,24 @@ h1{font-size:clamp(25px,3vw,36px);margin:0;letter-spacing:-.035em}h2{font-size:1
   .modalshade{background:#29304488}.modal{background:#fffdfd;border-color:#e4d6e4;box-shadow:0 30px 90px #45354e50}.modhead,.modfoot{border-color:#eee4eb}.field span{color:#526078}.helper{color:#748195}.invoice{background:#fff9f4;border-color:#dbbcce;color:#3d485d}.sumline{border-color:#ece0e7}.tag{color:#9f638c}
   .tabs button{background:#f7f1f8;color:#6b6381}.tabs button.selected{background:#f8d88a;border-color:#edc970;color:#564464}.access-panel{background:#fff;border-color:#e2d5e5;box-shadow:0 14px 35px #a68da526}.access-panel p{color:#647488}
   .auth-page{background:radial-gradient(circle at 82% 8%,#f9e2ed,#f4eff9 42%,#fbf8f6 82%);color:#2d3950}.auth-card{background:#fffdfd;border-color:#e4d7e7;box-shadow:0 25px 70px #a681a33b}.auth-brand{color:#334059}.auth-brand strong span{color:#bb6498}.auth-kicker{color:#9c6696}.auth-card p:not(.auth-kicker){color:#66758a}
+  /* The palette continues through every module, including reports and dialogs. */
+  .app{background:radial-gradient(circle at 88% 5%,#f9dce9 0,transparent 30%),radial-gradient(circle at 46% 54%,#eaf4ef 0,transparent 47%),linear-gradient(145deg,#fff9ef,#fbf4fb 62%,#f2f0fc)}
+  .sidebar{background:linear-gradient(160deg,#f8dfe9 0%,#f3e5f5 50%,#e9e7fa 100%);border-right-color:#dfcde2}
+  .topbar{background:linear-gradient(90deg,#fff7f0,#f9eef8 60%,#f2edf9);border-bottom-color:#e7d6e5;padding-inline:18px;margin-inline:-18px;border-radius:0 0 16px 16px}
+  .pagehead{background:linear-gradient(110deg,#f7e4ef 0%,#fff0e2 55%,#e9f2ef 100%);border:1px solid #ead5e2;border-radius:21px;padding:25px 27px;margin-block:25px 22px;box-shadow:0 9px 24px #ae82a21a}
+  .pagehead .eyebrow{color:#925776}.pagehead h1{color:#3c3658}.pagehead p{color:#5d647b}
+  .dashboard-toolbar{background:linear-gradient(100deg,#e9f4ef,#f5eaf6);border-color:#dce5df}
+  .metric{background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 23%,white),color-mix(in srgb,var(--accent) 11%,white));border-color:color-mix(in srgb,var(--accent) 27%,#e4d5e4);box-shadow:0 9px 24px #a489a526,inset 0 1px 0 #fff9}
+  .metric:before{opacity:.22}.metric .icon{background:#ffffffa8;border-color:color-mix(in srgb,var(--accent) 30%,white)}
+  .card{background:linear-gradient(145deg,#fcf0f8,#fff9f1);border-color:#ead5e4}.sectiongrid>.card:nth-child(4n+1){background:linear-gradient(145deg,#f7e9f6,#fff9f4)}.sectiongrid>.card:nth-child(4n+2){background:linear-gradient(145deg,#eaf4ef,#f8f1fb)}
+  .card .metric{box-shadow:0 4px 15px #aa92a225}.cardhead{border-bottom:1px solid #e9dce7;padding-bottom:12px}
+  .tablebox{background:#fff9fd;border-color:#e7d6e5}.table th{background:#eadcf2;color:#594c6d}.table tbody tr:nth-child(odd) td{background:#fff8fc}.table tbody tr:nth-child(even) td{background:#f7f0f9}.table tr:hover td,.table tbody tr:nth-child(even):hover td,.table tbody tr:nth-child(odd):hover td{background:#f4e5f2}.table td{border-color:#eadfe9}
+  .filter,.input{background:#fffafd;border-color:#d9c8dc}.filter:hover,.input:hover{border-color:#bf9fcf}.toolbar .input{background:#fff8fc}
+  .btn{background:#f4e8f7;border-color:#d9bfdf;color:#57446e}.btn:not(:disabled):hover{background:#ecdbf3}.btn.purple{background:#e5d9f5}.btn.pink{background:#f7dce9}.btn.primary{background:#f7d480;border-color:#e9be60}
+  .alert{background:#fff0df;border-color:#edcfad}.alertlist .alert:nth-child(even){background:#f9e5ef;border-color:#ebcadd}
+  .modal{background:#fffafc;border-color:#e2cbdf}.modhead{background:linear-gradient(100deg,#f4ddeb,#eee3f8);border-radius:19px 19px 0 0}.modbody{background:#fffafc}.modfoot{background:#f5ecf7}.invoice{background:#fff3e7;border-color:#d8b9d4}
+  .tabs button{background:#eee4f7;border-color:#dfcce7}.tabs button.selected{background:#f7d480}.access-panel{background:linear-gradient(145deg,#f8e8f4,#fff5ec)}
+  .auth-card{background:linear-gradient(145deg,#fff8f2,#f8eaf5);border-color:#e4ccdf}.auth-page{background:radial-gradient(circle at 15% 18%,#f9ddeb,transparent 37%),radial-gradient(circle at 84% 80%,#e1f2ed,transparent 40%),#fff8f3}
   @media(max-width:760px){.dashboard-hero{background:linear-gradient(90deg,#fff6efee 0%,#fff6efc2 55%,#fff6ef28 100%),url('/images/summer-preloved-hero.png') 58% center / cover no-repeat}.dashboard-hero:after{display:none}.sidebar{box-shadow:20px 0 60px #7d648542}}
+  @media(max-width:760px){.topbar{margin-inline:-15px;padding-inline:15px;border-radius:0 0 14px 14px}.pagehead{padding:20px;margin:19px 0 18px}.metric{box-shadow:0 5px 18px #a489a51d}}
 }
