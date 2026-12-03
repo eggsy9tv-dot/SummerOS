@@ -2,15 +2,14 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
 
-export const firebaseConfigured = Boolean(
-  process.env.NEXT_PUBLIC_FIREBASE_API_KEY && process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
-);
+// Firebase web configuration is public. Authorization is enforced by the API.
+export const firebaseConfigured = true;
 
 const app = getApps().length ? getApp() : initializeApp({
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "missing-config",
+  apiKey: "AIzaSyDfpwmjCH4utjOY_OXBR1HODOlrf3p8zTY",
   authDomain: "summeros.firebaseapp.com",
   projectId: "summeros",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "missing-config",
+  appId: "1:476362866156:web:6c8919278b58f7687594c9",
 });
 
 export const auth = getAuth(app);

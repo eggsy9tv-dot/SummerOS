@@ -46,10 +46,10 @@ owner of those services must control the account and deployment credentials.
 
 The `firebase-auth-migration` branch changes the API to verify Firebase ID
 tokens and adds email/password or Google sign-in to the UI. It is not deployed.
-The Firebase web app's public `NEXT_PUBLIC_FIREBASE_API_KEY` and
-`NEXT_PUBLIC_FIREBASE_APP_ID` must be supplied at build time, and the site's
-domain must be authorized for Google sign-in. Only verified accounts can read
-the API. The original production Site remains unchanged while this is tested.
+The Firebase web app's public configuration is bundled in the client. The
+site's domain must be authorized for Google sign-in. Only verified accounts
+can read the API. The original production Site remains unchanged while this
+is tested.
 
 The Firebase project ID and web configuration are public identifiers; account
 credentials, service-account keys, user records, and proofs are private.
