@@ -232,7 +232,7 @@ async function seedDemo(actor: string) {
   if((await item("settings","demo_seed_state"))?.value==="seeded")return;
   const batch=writeBatch(firestore),t=now();
   const products=[
-    ["DEMO-LINEN","Demo Linen Top","Tops",390,180,19],["DEMO-DENIM","Demo Denim Jacket","Outerwear",850,420,12],
+    ["DEMO-LINEN","Demo Linen Top","Tops",390,180,18],["DEMO-DENIM","Demo Denim Jacket","Outerwear",850,420,12],
     ["DEMO-DRESS","Demo Printed Dress","Dresses",690,300,18],["DEMO-SHORTS","Demo Summer Shorts","Bottoms",490,230,14],
     ["DEMO-BABY","Demo Baby Clothes Bundle","Kidswear",780,360,8],["DEMO-PIN","Demo Thank-you Pin","Freebies",0,12,30],
   ] as const;
