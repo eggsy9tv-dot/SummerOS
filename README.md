@@ -1,6 +1,10 @@
 # Summer OS
 
-Private business workspace for Summer Preloved. Responsive dark blue UI with yellow, purple and pink accents.
+Private business workspace for Summer Preloved. Responsive light pastel UI with yellow, purple and pink accents.
+
+This `firebase-auth-migration` branch is an unpublished adapter for Firebase
+Authentication. The live Site still runs the original ChatGPT sign-in and
+Cloudflare D1/R2 backend. See [MIGRATION.md](MIGRATION.md) before deploying.
 
 ## Current workflows
 
