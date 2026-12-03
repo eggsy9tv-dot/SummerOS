@@ -1,6 +1,7 @@
 "use client";
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
+import { getFirestore } from "firebase/firestore";
 
 // Firebase web configuration is public. Authorization is enforced by the API.
 export const firebaseConfigured = true;
@@ -13,3 +14,4 @@ const app = getApps().length ? getApp() : initializeApp({
 });
 
 export const auth = getAuth(app);
+export const firestore = getFirestore(app);

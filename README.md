@@ -1,30 +1,37 @@
 # Summer OS
 
-Private business workspace for Summer Preloved. Responsive light pastel UI with yellow, purple and pink accents.
+Private business workspace for Summer Preloved. The new deployment uses Firebase
+Hosting, Authentication and Firestore on the Firebase Spark plan. The existing
+ChatGPT Sites application remains online separately until this deployment and
+its data are reviewed. See [MIGRATION.md](MIGRATION.md) for the cutover notes.
 
-This `firebase-auth-migration` branch is an unpublished adapter for Firebase
-Authentication. The live Site still runs the original ChatGPT sign-in and
-Cloudflare D1/R2 backend. See [MIGRATION.md](MIGRATION.md) before deploying.
+## Run and deploy
 
-## Current workflows
+Install dependencies with `npm ci`. Build the static app with
+`npm run build:firebase`; this produces `firebase-dist`. Deploy the app and its
+Firestore Security Rules with
+`firebase deploy --only firestore:rules,hosting --project summeros` while
+signed into the owner's Firebase account. Firebase hosts the web app and
+database; no computer needs to stay on.
 
-- Products, stock movements, low stock, customer records, orders, packing and Messenger invoices
-- Payment proof upload, verification, COD remittances, expense receipts, returns and concerns
-- Attendance, fixed salary payroll, payslips, team permissions, reports and audit activity
-- Cloudflare D1 for records and R2 for attachments; authenticated employee operations are checked on the server
+The first owner is the verified Firebase Auth account `eggsy9tv@gmail.com`.
+Add employees under **Team & Access** using their exact sign-in email. A new
+sign-up needs email verification and the owner's assigned role before it gains
+workspace access. A Client Viewer sees limited operational details without
+contact information, capital, or payroll. The owner can insert and clear a
+clearly labeled sample dataset in Settings.
 
-New Sites are owner private. The first authenticated visitor becomes the owner only while the Site is private and the member table is empty. Add employee emails in **Team & Access** and grant those accounts access to the Site before they can sign in.
+## Accounting and plan limits
 
-For a client review, add their sign-in email as **Client Viewer** in Team & Access, then invite that email in the Site's Share settings. The viewer can inspect operational samples but cannot change records; customer contact details, product capital, payroll, internal notes, and payment proofs are withheld by the API.
+Sales, verified payments and outstanding COD are separate totals. Cancelled
+orders, approved refunds, courier deductions, capital entries and payroll are
+handled separately. Fixed salaries do not depend on time clock duration.
 
-The first owner visit loads clearly labeled demonstration data once. Settings can remove all demo records together and prevent automatic reloading. The owner can load them again manually. The cleanup refuses to delete demo products or customers if a real order references them.
+On Spark, Firebase Storage uploads are unavailable, so proof of payment,
+receipt and return evidence files are not collected. The app displays this
+limitation by each affected form. CSV exports work locally in the browser;
+print views can be saved as PDF. See [MIGRATION.md](MIGRATION.md) for validation
+and remaining production review work.
 
-## Financial definitions
-
-Sales exclude cancelled and RTS orders and approved refunds. Actual cash received is verified payments plus courier remittances less approved refunds. Outstanding COD subtracts verified down payments and recorded remittances and deductions. Product capital is charged through cost of boxes sold; capital purchase entries and owner withdrawals do not reduce operating profit.
-
-## Development
-
-`npm ci`, `npm run db:generate` after schema changes, then `npm run dev`. Apply pending SQL migrations to local D1 with Wrangler before testing. `npm run build` creates the Sites Worker. The deployed environment has separate data from the local preview.
-
-The initial dashboard and CSV exports load bounded record windows (up to 1,000 orders and 3,000 payments). Server-side aggregate reporting, payable settlement, refund payout state, and courier discrepancy resolution need a later accounting pass before use at large volume.
+Run Firestore rules tests using an available Java runtime and
+`firebase emulators:exec --only firestore --project summeros-rules-test 'node tests/firestore-rules.mjs'`.

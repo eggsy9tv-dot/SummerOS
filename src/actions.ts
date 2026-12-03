@@ -1,0 +1,260 @@
+import type { User } from "firebase/auth";
+import { collection, doc, getDoc, getDocs, runTransaction, writeBatch } from "firebase/firestore";
+import { firestore } from "../app/firebase-client";
+import { amount, can, choice, money, qty, required, str } from "./permissions";
+import { getMember } from "./state";
+
+type Row = Record<string, any>;
+const ref = (table: string, id: string) => doc(firestore, table, id);
+const id = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const audit = (actor: string, action: string, target: string, detail = "") => ({id: id(), actor, action, target, detail, created_at: now()});
+const orderSummary = (o: Row) => ({id:o.id,ref:o.ref,customer_id:o.customer_id,channel:o.channel,payment_mode:o.payment_mode,status:o.status,shipping_fee:o.shipping_fee,discount:o.discount,total:o.total,verified_total:o.verified_total,tracking:o.tracking,courier:o.courier,shipped_at:o.shipped_at,delivered_at:o.delivered_at,created_at:o.created_at});
+const item = async (table: string, key: string) => {
+  const snap = await getDoc(ref(table,key));
+  return snap.exists() ? snap.data() as Row : null;
+};
+const entries = async (table: string) => (await getDocs(collection(firestore,table))).docs.map(d => d.data() as Row);
+const addAudit = (batch: ReturnType<typeof writeBatch>, actor: string, action: string, target: string, detail = "") => {
+  const row = audit(actor,action,target,detail); batch.set(ref("audit",row.id),row);
+};
+const needs = (ok: boolean) => { if (!ok) throw Error("You do not have permission for this action."); };
+
+export async function act(user: User, action: string, body: Row): Promise<{ok: true; ref?: string}> {
+  const m = await getMember(user), actor = m.email, t = now(), key = id();
+  needs(m.role !== "Client Viewer");
+  const owner = m.role === "Owner";
+  const scoped: Record<string,string> = {
+    product:"owner",stock:"inventory",customer:"customers",restrict:"customers",order:"orders",orderStatus:"orders",packed:"orders-read",
+    payment:"payments",verifyPayment:"payments",codUpdate:"cod",remittance:"cod",bulkRemittance:"cod",expense:"expenses",
+    member:"owner",attendance:"attendance",attendanceCorrection:"owner",payroll:"payroll",releasePayroll:"payroll",
+    return:"returns",approveReturn:"owner",concern:"concerns",concernStatus:"concerns",invoiceTemplate:"owner",seedDemo:"owner",clearDemo:"owner",
+  };
+  needs(Boolean(scoped[action]) && (scoped[action] === "owner" ? owner : action === "attendance" || can(m,scoped[action])));
+  const batch = writeBatch(firestore);
+  switch(action) {
+    case "product": {
+      const code = required(body.code,"Product code",40).toUpperCase();
+      if (await item("products",code)) throw Error("Product code already exists.");
+      const p = {id:code,code,name:required(body.name,"Product name"),category:str(body.category)||"General",supplier:str(body.supplier),price:amount(body.price,true),stock:0,incoming:qty(body.incoming||0),low_at:qty(body.lowAt||5),is_freebie:body.isFreebie?1:0,created_at:t};
+      batch.set(ref("products",code),p); batch.set(ref("product_costs",code),{id:code,capital:amount(body.capital,true),created_at:t});
+      addAudit(batch,actor,"product.created",code); break;
+    }
+    case "stock": {
+      needs(can(m,"inventory"));
+      const kind = choice(body.kind,["Stock in","Stock out","Damage","Missing","Correction"],"stock movement");
+      const delta = qty(body.quantity,true);
+      if (!delta || (kind === "Stock in" && delta < 0) || (["Stock out","Damage","Missing"].includes(kind) && delta > 0)) throw Error("Check the stock change direction.");
+      await runTransaction(firestore,async tx => {
+        const product = await tx.get(ref("products",String(body.productId)));
+        if (!product.exists()) throw Error("Product not found.");
+        if (product.data().stock + delta < 0) throw Error("Insufficient stock.");
+        tx.update(product.ref,{stock:product.data().stock+delta});
+        tx.set(ref("stock_moves",key),{id:key,product_id:body.productId,quantity:delta,kind,reference:"",note:str(body.note),actor,created_at:t});
+        const a=audit(actor,"stock.adjusted",product.data().code,`${kind}: ${delta}`);tx.set(ref("audit",a.id),a);
+      }); return {ok:true};
+    }
+    case "customer": {
+      const c={id:key,name:required(body.name,"Customer name"),facebook:str(body.facebook),phone:required(body.phone,"Contact number",40),address:required(body.address,"Shipping address",500),restricted:0,notes:str(body.notes,1000),created_at:t};
+      batch.set(ref("customers",key),c);batch.set(ref("customer_names",key),{id:key,name:c.name,restricted:0,created_at:t});addAudit(batch,actor,"customer.created",key);break;
+    }
+    case "restrict": {
+      needs(owner);
+      const customerId=required(body.customerId,"Customer");
+      batch.update(ref("customers",customerId),{restricted:body.restricted?1:0});batch.update(ref("customer_names",customerId),{restricted:body.restricted?1:0});addAudit(batch,actor,"customer.restriction",customerId);break;
+    }
+    case "order": {
+      const customer=await item("customers",String(body.customerId));
+      if(!customer?.phone||!customer.address)throw Error("Choose a customer with a complete address and contact number.");
+      if(customer.restricted&&!owner)throw Error("Restricted customer. Owner review required.");
+      const lines=Array.isArray(body.lines)?body.lines as Row[]:[];
+      if(!lines.length||lines.length>20)throw Error("Add between 1 and 20 products.");
+      const seen=new Set<string>();
+      const prepared: Row[]=await Promise.all(lines.map(async line=>{
+        const pid=required(line.productId,"Product"),quantity=qty(line.quantity);
+        if(!quantity||seen.has(pid))throw Error("Choose each product once and enter a quantity.");seen.add(pid);
+        const product=await item("products",pid);if(!product)throw Error("Product no longer exists.");
+        return {...(product as Row),quantity,freebie:Boolean(line.freebie)};
+      }));
+      const shipping=amount(body.shippingFee,true),discount=amount(body.discount,true);
+      const total=money(prepared.reduce((s,p)=>s+(p.freebie?0:p.price*p.quantity),0)+shipping-discount);
+      if(total<0)throw Error("Discount exceeds the order total.");
+      const mode=choice(body.paymentMode,["GCash","Bank transfer","Cash","COD"],"payment mode");
+      const channel=choice(body.channel,["Live selling","Direct PM"],"sales channel");
+      const orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${key.slice(0,8).toUpperCase()}`;
+      await runTransaction(firestore,async tx=>{
+        const snaps=await Promise.all(prepared.map(p=>tx.get(ref("products",p.id))));
+        for(let i=0;i<snaps.length;i++)if(!snaps[i].exists()||snaps[i].data()!.stock<prepared[i].quantity)throw Error(`Not enough stock for ${prepared[i].code}.`);
+        const order={id:key,ref:orderRef,customer_id:customer.id,channel,payment_mode:mode,status:"Confirmed",seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,verified_total:0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:str(body.notes,1000),created_at:t};
+        tx.set(ref("orders",key),order);tx.set(ref("order_summaries",key),orderSummary(order));
+        for(let i=0;i<prepared.length;i++){
+          const p=prepared[i],lineId=id(),moveId=id();
+          tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.quantity});
+          tx.set(ref("order_items",lineId),{id:lineId,order_id:key,product_id:p.id,name:p.name,code:p.code,quantity:p.quantity,price:p.freebie?0:p.price,freebie:p.freebie?1:0});
+          tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.id,quantity:-p.quantity,kind:"Order",reference:orderRef,note:"",actor,created_at:t});
+        }
+        if(mode==="COD")tx.set(ref("cod",key),{id:key,order_id:key,expected:total,remitted_total:0,due_at:null,remarks:""});
+        const a=audit(actor,"order.created",orderRef);tx.set(ref("audit",a.id),a);
+      });return {ok:true,ref:orderRef};
+    }
+    case "orderStatus": {
+      const status=choice(body.status,["Confirmed","Paid","Shipped","Delivered","Cancelled","RTS"],"order status");
+      const orderId=required(body.orderId,"Order"),lines=(status==="Cancelled"||body.restoreStock)?(await entries("order_items")).filter(i=>i.order_id===orderId):[];
+      await runTransaction(firestore,async tx=>{
+        const order=await tx.get(ref("orders",orderId));if(!order.exists())throw Error("Order not found.");
+        const o=order.data();if(["Cancelled","RTS"].includes(o.status))throw Error("A closed order cannot be changed.");
+        if(status==="Paid"&&o.verified_total<o.total)throw Error("Verify the full payment first.");
+        if(status==="Shipped"&&!str(body.tracking))throw Error("Enter a tracking number.");
+        if(status==="RTS"&&!(["Shipped","Delivered"].includes(o.status)))throw Error("Only shipped orders can be marked RTS.");
+        const restore=["Cancelled","RTS"].includes(status)&&!o.stock_restored&&(status==="Cancelled"||Boolean(body.restoreStock));
+        const products=restore?await Promise.all(lines.map(i=>tx.get(ref("products",i.product_id)))):[];
+        tx.update(order.ref,{status,tracking:str(body.tracking,100)||o.tracking,courier:str(body.courier,100)||o.courier,shipped_at:status==="Shipped"?t:o.shipped_at,delivered_at:status==="Delivered"?t:o.delivered_at,stock_restored:restore?1:o.stock_restored});
+        tx.update(ref("order_summaries",orderId),{status,tracking:str(body.tracking,100)||o.tracking,courier:str(body.courier,100)||o.courier,shipped_at:status==="Shipped"?t:o.shipped_at,delivered_at:status==="Delivered"?t:o.delivered_at});
+        if(restore)lines.forEach((line,i)=>{if(!products[i].exists())return;tx.update(products[i].ref,{stock:products[i].data()!.stock+line.quantity});const mid=id();tx.set(ref("stock_moves",mid),{id:mid,product_id:line.product_id,quantity:line.quantity,kind:status,reference:o.ref,note:"Stock returned",actor,created_at:t})});
+        const a=audit(actor,"order.status",o.ref,status);tx.set(ref("audit",a.id),a);
+      });return {ok:true};
+    }
+    case "packed": {
+      const o=await item("orders",String(body.orderId));if(!o||["Cancelled","RTS","Delivered"].includes(o.status))throw Error("Order is not awaiting packing.");
+      const packedId=`packed-${o.id}`;
+      batch.set(ref("audit",packedId),{id:packedId,actor,action:"order.packed",target:o.ref,detail:"",created_at:t});break;
+    }
+    case "payment": {
+      const o=await item("orders",String(body.orderId));if(!o||["Cancelled","RTS"].includes(o.status))throw Error("Choose an active order.");
+      batch.set(ref("payments",key),{id:key,order_id:o.id,amount:amount(body.amount),method:choice(body.method,["GCash","Bank transfer","Cash"],"method"),status:"Pending",reference:str(body.reference,100),proof_key:null,verified_by:null,created_at:t});addAudit(batch,actor,"payment.recorded",o.id);break;
+    }
+    case "verifyPayment": {
+      await runTransaction(firestore,async tx=>{
+        const p=await tx.get(ref("payments",String(body.paymentId)));if(!p.exists()||p.data().status!=="Pending")throw Error("Payment no longer pending.");
+        const o=await tx.get(ref("orders",p.data().order_id));if(!o.exists())throw Error("Order not found.");
+        const cod=o.data().payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
+        const next=body.verified?"Verified":"Rejected",verified=o.data().verified_total+(next==="Verified"?p.data().amount:0);
+        if(verified>o.data().total+.001)throw Error("Verified payments exceed the order total.");
+        tx.update(p.ref,{status:next,verified_by:actor});
+        const status=next==="Verified"&&o.data().payment_mode!=="COD"&&o.data().status==="Confirmed"&&verified>=o.data().total?"Paid":o.data().status;
+        tx.update(o.ref,{verified_total:verified,status});tx.update(ref("order_summaries",o.id),{verified_total:verified,status});
+        if(cod?.exists()&&next==="Verified")tx.update(cod.ref,{expected:Math.max(0,cod.data()!.expected-p.data().amount)});
+        const a=audit(actor,"payment.reviewed",p.id,next);tx.set(ref("audit",a.id),a);
+      });return {ok:true};
+    }
+    case "codUpdate": {
+      batch.update(ref("cod",required(body.codId,"COD record")),{due_at:str(body.dueAt)||null,remarks:str(body.remarks,1000)});addAudit(batch,actor,"cod.updated",String(body.codId));break;
+    }
+    case "remittance": {
+      const cash=amount(body.amount,true),deduction=amount(body.deduction,true);if(cash+deduction<=0)throw Error("Enter cash or a courier deduction.");
+      await runTransaction(firestore,async tx=>{
+        const c=await tx.get(ref("cod",String(body.codId)));if(!c.exists())throw Error("COD record not found.");
+        const o=await tx.get(ref("orders",c.data().order_id));if(o.data()?.status!=="Delivered")throw Error("Only delivered parcels can receive a remittance.");
+        if(c.data().remitted_total+cash+deduction>c.data().expected+.001)throw Error("Remittance exceeds outstanding COD.");
+        tx.update(c.ref,{remitted_total:money(c.data().remitted_total+cash+deduction)});
+        tx.set(ref("remittances",key),{id:key,cod_id:c.id,amount:cash,deduction,reference:str(body.reference,100),proof_key:null,date:required(body.date,"Remittance date",20),actor,created_at:t});
+        const a=audit(actor,"cod.remittance",c.id);tx.set(ref("audit",a.id),a);
+      });return {ok:true};
+    }
+    case "bulkRemittance": {
+      const ids=Array.isArray(body.codIds)?body.codIds.map(String).slice(0,20):[];if(!ids.length)throw Error("Select delivered parcels.");
+      await runTransaction(firestore,async tx=>{
+        const codes=await Promise.all(ids.map(cid=>tx.get(ref("cod",cid))));
+        const orders=await Promise.all(codes.map(c=>c.exists()?tx.get(ref("orders",c.data().order_id)):Promise.resolve(null)));
+        codes.forEach((c,i)=>{
+          if(!c.exists()||orders[i]?.data()?.status!=="Delivered")throw Error("Bulk remittance requires delivered parcels.");
+          const remaining=money(c.data().expected-c.data().remitted_total);if(remaining<=0)throw Error("A parcel is fully remitted.");
+          const rid=id();tx.update(c.ref,{remitted_total:c.data().expected});tx.set(ref("remittances",rid),{id:rid,cod_id:c.id,amount:remaining,deduction:0,reference:str(body.reference,100),proof_key:null,date:required(body.date,"Date",20),actor,created_at:t});
+          const a=audit(actor,"cod.bulk_remittance",c.id,str(body.reference,100));tx.set(ref("audit",a.id),a);
+        });
+      });return {ok:true};
+    }
+    case "expense": {
+      const kind=choice(body.kind,["expense","capital","owner withdrawal","payable"],"entry type");if(!owner&&kind!=="expense")throw Error("Only the owner may record this entry type.");
+      batch.set(ref("expenses",key),{id:key,date:required(body.date,"Date",20),category:required(body.category,"Category",80),description:required(body.description,"Description",500),amount:amount(body.amount),kind,receipt_key:null,actor,created_at:t});addAudit(batch,actor,"finance.entry",key,kind);break;
+    }
+    case "member": {
+      const email=required(body.email,"Email",200).toLowerCase();if(!email.includes("@")||email===actor)throw Error("Enter an employee email.");
+      const role=choice(body.role,["Admin","Live Seller","Warehouse","Accounting","Client Viewer"],"role");
+      const existing=await item("members",email);
+      const permissions=role==="Client Viewer"?[]:Array.isArray(body.permissions)?body.permissions.filter((x:unknown)=>["cod","payroll","expenses","reports","inventory","orders","payments","customers","returns","concerns"].includes(String(x))):[];
+      batch.set(ref("members",email),{id:email,email,name:required(body.name,"Name"),role,active:1,permissions:JSON.stringify(permissions),permission_scopes:permissions,salary_type:role==="Client Viewer"?"daily":choice(body.salaryType,["daily","monthly"],"salary basis"),salary_rate:role==="Client Viewer"?0:amount(body.salaryRate,true),created_at:existing?.created_at||t});addAudit(batch,actor,"member.saved",email,role);break;
+    }
+    case "attendance": case "attendanceCorrection": {
+      const memberId=action==="attendance"?m.id:required(body.memberId,"Employee"),date=required(body.date,"Date",20),recordId=`${memberId}_${date}`;
+      const existing=await item("attendance",recordId);if(existing&&action==="attendance")throw Error("Attendance already recorded. Ask the owner to correct it.");
+      const fields={id:recordId,member_id:memberId,date,status:choice(body.status,["Present","Absent","Late","Leave","Rest day"],"attendance status"),time_in:str(body.timeIn,8)||null,time_out:str(body.timeOut,8)||null,note:str(body.note,500)||null,corrected:action==="attendanceCorrection"?1:0,approved_by:action==="attendanceCorrection"?actor:null,created_at:existing?.created_at||t};
+      batch.set(ref("attendance",recordId),fields);addAudit(batch,actor,action,memberId,date);break;
+    }
+    case "payroll": {
+      const person=await item("members",String(body.memberId));if(!person)throw Error("Employee not found.");
+      const start=required(body.periodStart,"Start date",20),end=required(body.periodEnd,"End date",20);if(start>end)throw Error("Check the payroll period.");
+      const days=(await entries("attendance")).filter(a=>a.member_id===person.id&&a.date>=start&&a.date<=end&&["Present","Late"].includes(a.status)).length;
+      const base=person.salary_type==="daily"?money(person.salary_rate*days):money(person.salary_rate),bonus=amount(body.bonus,true),incentive=amount(body.incentive,true),advance=amount(body.advance,true),deduction=amount(body.deduction,true),net=money(base+bonus+incentive-advance-deduction);
+      if(net<0)throw Error("Deductions exceed pay.");
+      batch.set(ref("payroll",key),{id:key,member_id:person.id,period_start:start,period_end:end,base,bonus,incentive,advance,deduction,net,released_at:null,created_at:t});addAudit(batch,actor,"payroll.created",key);break;
+    }
+    case "releasePayroll": {
+      const p=await item("payroll",String(body.payrollId));if(!p||p.released_at)throw Error("Payroll already released or missing.");
+      batch.update(ref("payroll",p.id),{released_at:t});addAudit(batch,actor,"payroll.released",p.id);break;
+    }
+    case "return": {
+      const o=await item("orders",String(body.orderId));if(!o)throw Error("Order not found.");const refund=amount(body.amount,true);if(refund>o.total)throw Error("Refund exceeds order total.");
+      batch.set(ref("returns",key),{id:key,order_id:o.id,kind:choice(body.kind,["Refund","Return","RTS","Replacement"],"return type"),reason:required(body.reason,"Reason",500),amount:refund,shipping_cost:amount(body.shippingCost,true),status:"Pending",inventory_restored:0,evidence_key:null,note:str(body.note,1000),approved_by:null,created_at:t});addAudit(batch,actor,"return.requested",key);break;
+    }
+    case "approveReturn": {
+      const record=await item("returns",String(body.returnId));if(!record||record.status!=="Pending")throw Error("Request no longer pending.");
+      const lines=body.restoreStock?(await entries("order_items")).filter(i=>i.order_id===record.order_id):[];
+      await runTransaction(firestore,async tx=>{
+        const r=await tx.get(ref("returns",record.id));const o=await tx.get(ref("orders",record.order_id));if(!r.exists()||r.data().status!=="Pending")throw Error("Request no longer pending.");
+        const restore=Boolean(body.approved&&body.restoreStock&&o.exists()&&!o.data().stock_restored);
+        const products=restore?await Promise.all(lines.map(i=>tx.get(ref("products",i.product_id)))):[];
+        tx.update(r.ref,{status:body.approved?"Approved":"Rejected",approved_by:actor,inventory_restored:restore?1:0});
+        if(restore){tx.update(o.ref,{stock_restored:1});lines.forEach((line,i)=>{if(!products[i].exists())return;tx.update(products[i].ref,{stock:products[i].data()!.stock+line.quantity});const mid=id();tx.set(ref("stock_moves",mid),{id:mid,product_id:line.product_id,quantity:line.quantity,kind:record.kind,reference:o.data()!.ref,note:"Return approved",actor,created_at:t})})}
+        const a=audit(actor,"return.reviewed",r.id,body.approved?"Approved":"Rejected");tx.set(ref("audit",a.id),a);
+      });return {ok:true};
+    }
+    case "concern": {
+      batch.set(ref("concerns",key),{id:key,customer_id:str(body.customerId)||null,order_id:str(body.orderId)||null,description:required(body.description,"Concern",1000),status:"Open",created_at:t});addAudit(batch,actor,"concern.created",key);break;
+    }
+    case "concernStatus": {
+      batch.update(ref("concerns",required(body.concernId,"Concern")),{status:choice(body.status,["Open","Resolved"],"status")});addAudit(batch,actor,"concern.updated",String(body.concernId));break;
+    }
+    case "invoiceTemplate": {
+      batch.set(ref("settings","invoice_template"),{key:"invoice_template",value:required(body.template,"Invoice template",3000)});addAudit(batch,actor,"invoice.template","settings");break;
+    }
+    case "seedDemo": {
+      await seedDemo(actor);return {ok:true};
+    }
+    case "clearDemo": {
+      if(body.confirm!=="REMOVE")throw Error("Type REMOVE to confirm.");await clearDemo(actor);return {ok:true};
+    }
+  }
+  await batch.commit();return {ok:true};
+}
+
+async function seedDemo(actor: string) {
+  if((await item("settings","demo_seed_state"))?.value==="seeded")return;
+  const batch=writeBatch(firestore),t=now();
+  const products=[
+    ["DEMO-LINEN","Demo Linen Top","Tops",390,180,19],["DEMO-DENIM","Demo Denim Jacket","Outerwear",850,420,12],
+    ["DEMO-DRESS","Demo Printed Dress","Dresses",690,300,18],["DEMO-SHORTS","Demo Summer Shorts","Bottoms",490,230,14],
+    ["DEMO-BABY","Demo Baby Clothes Bundle","Kidswear",780,360,8],["DEMO-PIN","Demo Thank-you Pin","Freebies",0,12,30],
+  ] as const;
+  products.forEach(([code,name,category,price,capital,stock],i)=>{const pid=`demo-product-${i}`;batch.set(ref("products",pid),{id:pid,code,name,category,supplier:"Demo supplier",price,stock,incoming:0,low_at:5,is_freebie:i===5?1:0,created_at:t});batch.set(ref("product_costs",pid),{id:pid,capital,created_at:t})});
+  const names=["Demo Maya Santos","Demo Liza Cruz","Demo Ana Reyes","Demo Rio Garcia"];
+  names.forEach((name,i)=>{const cid=`demo-customer-${i}`;batch.set(ref("customers",cid),{id:cid,name,facebook:`demo.${i}`,phone:"09000000000",address:"Sample address only, Philippines",restricted:0,notes:"Demo record",created_at:t});batch.set(ref("customer_names",cid),{id:cid,name,restricted:0,created_at:t})});
+  const oid="demo-order-1",orderRef="DEMO-SUM-001";
+  batch.set(ref("orders",oid),{id:oid,ref:orderRef,customer_id:"demo-customer-0",channel:"Live selling",payment_mode:"COD",status:"Delivered",seller:actor,shipping_fee:80,discount:0,total:470,verified_total:100,tracking:"DEMO-TRACK-001",courier:"Sample courier",shipped_at:t,delivered_at:t,stock_restored:0,notes:"Demo order",created_at:t});
+  batch.set(ref("order_summaries",oid),{id:oid,ref:orderRef,customer_id:"demo-customer-0",channel:"Live selling",payment_mode:"COD",status:"Delivered",shipping_fee:80,discount:0,total:470,verified_total:100,tracking:"DEMO-TRACK-001",courier:"Sample courier",shipped_at:t,delivered_at:t,created_at:t});
+  batch.set(ref("order_items","demo-item-1"),{id:"demo-item-1",order_id:oid,product_id:"demo-product-0",name:"Demo Linen Top",code:"DEMO-LINEN",quantity:1,price:390,freebie:0});
+  batch.set(ref("cod",oid),{id:oid,order_id:oid,expected:370,remitted_total:0,due_at:null,remarks:"Demo COD"});
+  batch.set(ref("payments","demo-payment-1"),{id:"demo-payment-1",order_id:oid,amount:100,method:"GCash",status:"Verified",reference:"DEMO-PAY-001",proof_key:null,verified_by:actor,created_at:t});
+  batch.set(ref("expenses","demo-expense-1"),{id:"demo-expense-1",date:t.slice(0,10),category:"Packaging",description:"Demo packing materials",amount:50,kind:"expense",receipt_key:null,actor,created_at:t});
+  batch.set(ref("settings","demo_seed_state"),{key:"demo_seed_state",value:"seeded"});addAudit(batch,actor,"demo.seeded","sample data");await batch.commit();
+}
+
+async function clearDemo(actor: string) {
+  const collections=["products","product_costs","customers","customer_names","orders","order_items","payments","cod","remittances","expenses","stock_moves","returns","concerns","attendance","payroll","order_summaries"];
+  const all=await Promise.all(collections.map(entries));
+  const demoProducts=new Set(all[0].filter(p=>String(p.id).startsWith("demo-")).map(p=>p.id));
+  const demoCustomers=new Set(all[2].filter(p=>String(p.id).startsWith("demo-")).map(p=>p.id));
+  if(all[4].some(o=>!String(o.id).startsWith("demo-")&&demoCustomers.has(o.customer_id))||all[5].some(i=>!String(i.id).startsWith("demo-")&&demoProducts.has(i.product_id)))throw Error("Real records reference demo data; remove those links first.");
+  const batch=writeBatch(firestore);collections.forEach((table,i)=>all[i].filter(row=>String(row.id).startsWith("demo-")).forEach(row=>batch.delete(ref(table,row.id))));
+  batch.set(ref("settings","demo_seed_state"),{key:"demo_seed_state",value:"cleared"});addAudit(batch,actor,"demo.cleared","sample data");await batch.commit();
+}

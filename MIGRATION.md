@@ -1,55 +1,44 @@
-# Summer OS handover to GitHub and Firebase
+# Summer OS on Firebase Spark
 
-## Source of truth
+The Firebase deployment is a static Vite web app on Firebase Hosting, with
+Firebase Authentication and Firestore Standard for records and realtime updates.
+The owner's PC is only a development machine; it is not a production server.
+The Firebase project is `summeros`, owned by `eggsy9tv@gmail.com`. The intended
+source repository is the private `eggsy9tv-dot/SummerOS` repository.
 
-This repository starts from the published Summer OS source at commit `a2f37af`.
-The currently published site still uses ChatGPT Sites for access control and
-Cloudflare D1/R2 for records and attachments. Copying this code to GitHub does
-not change the live site or move its data.
+## Build and deploy
 
-## Target project
+Run `npm ci`, `npm run build:firebase`, then
+`firebase deploy --only firestore:rules,hosting --project summeros` using the
+owner's Firebase CLI account. `firebase-dist` is the generated hosting output.
+Do not deploy the older Next/Vinext Cloudflare worker from this branch.
 
-- GitHub: `eggsy9tv-dot/SummerOS` (private)
-- Firebase project: `summeros`, owned by `eggsy9tv@gmail.com`
-- Firebase plan: Spark; do not upgrade it automatically.
+The owner email is permitted to bootstrap without a `members` document, but
+its Firebase Auth email must be verified. Employees must be added by the owner
+using exactly the email on their verified Firebase Auth account. Firebase Auth
+accounts can be registered from the sign-in screen; registering alone grants no
+business access. Each role's Firestore access is enforced by `firestore.rules`,
+including a Client Viewer role with sanitized order and customer snapshots.
 
-## Migration boundary
+## Spark limits and accounting boundaries
 
-The current Next/Vinext application needs a server for `/api/state`,
-`/api/action`, and `/api/file`. Firebase Hosting on Spark can host a static
-front end, but cannot run that server. Firestore and Firebase Authentication
-can support the new front end; Cloud Storage for Firebase requires Blaze for
-attachments. Direct Firestore writes also cannot safely replace every
-server-side financial and inventory transaction without a careful redesign
-of transactions and Security Rules.
+Proofs of payment, receipts, and return media cannot be uploaded on Spark with
+Cloud Storage for Firebase. Upload controls should show a clear unavailable
+message. These files are not silently saved elsewhere. No courier integration
+or paid Firebase Functions are part of this deployment.
 
-To preserve the complete feature set on Spark, the deployable target needs a
-separately owned server and attachment store, such as Cloudflare Workers,
-D1, and R2, plus Firebase Authentication and optional Firebase Hosting. The
-owner of those services must control the account and deployment credentials.
+Product capital is held in owner-only `product_costs`; sales and actual verified
+payments are separate from outstanding COD. Firestore transactions coordinate
+stock changes with order creation, but financial and stock rules should receive
+an additional independent security review before broad production use.
 
-## Safe cutover checklist
+The existing ChatGPT Sites app and its D1/R2 data remain untouched. Sample data
+can be inserted and cleared in the new app by the owner. Do not treat that
+sample set as a migration of real customer records or attachments.
 
-1. Preserve the existing published site until the replacement is verified.
-2. Authenticate the Firebase CLI to `eggsy9tv@gmail.com` and GitHub CLI to
-   `eggsy9tv-dot`; never commit CLI tokens or service-account keys.
-3. Create or identify the backend account under the eventual owner's control.
-4. Adapt the server to verify Firebase ID tokens and enforce existing roles.
-5. Register a Firebase web app and connect the front end to its public config.
-6. Move D1 records and R2 attachments only through a reviewed private export,
-   excluding labeled demo records if the owner wishes.
-7. Test every workflow, role, mobile layout, and reports against test records.
-8. Deploy the replacement, verify sign-in/sign-out and live data, then cut over
-   the client URL. Remove old access only after the data is reconciled.
+## Release checks
 
-## In-progress Firebase sign-in adapter
-
-The `firebase-auth-migration` branch changes the API to verify Firebase ID
-tokens and adds email/password or Google sign-in to the UI. It is not deployed.
-The Firebase web app's public configuration is bundled in the client. The
-site's domain must be authorized for Google sign-in. Only verified accounts
-can read the API. The original production Site remains unchanged while this
-is tested.
-
-The Firebase project ID and web configuration are public identifiers; account
-credentials, service-account keys, user records, and proofs are private.
+Verify both sign-in and sign-out, owner and staff permissions, invoice and
+inventory transactions, COD reconciliation, payroll visibility, mobile layout,
+and exports with test records. Keep the existing URL available until the owner
+has reviewed the new site and any necessary records have been reconciled.
