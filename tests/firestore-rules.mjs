@@ -51,6 +51,10 @@ try {
   await assertSucceeds(admin.doc('members/admin@example.com').get());
   await assertFails(admin.collection('members').get());
   await assertSucceeds(accountant.collection('members').get());
+  await assertSucceeds(accountant.collection('orders').get());
+  await assertSucceeds(accountant.collection('products').get());
+  await assertSucceeds(accountant.collection('customer_names').get());
+  await assertFails(accountant.collection('customers').get());
   await assertSucceeds(owner.doc('products/another').set({
     id: 'another', code: 'OTHER', name: 'Other top', category: 'Tops', supplier: '',
     price: 200, stock: 0, incoming: 0, low_at: 1, is_freebie: 0, created_at: now,

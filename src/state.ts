@@ -20,20 +20,20 @@ export async function getMember(user: User): Promise<Member> {
 
 function visibleQueries(m: Member): Record<string, Query> {
   const owner = m.role === "Owner";
-  const orderAccess = can(m, "orders") || can(m, "orders-read");
+  const orderAccess = can(m, "orders") || can(m, "orders-read") || m.role === "Accounting";
   const available: Record<string, Query> = {};
   const use = (key: string, name = key) => { available[key] = c(name); };
-  if (can(m, "inventory") || can(m, "inventory-read") || can(m, "orders")) use("products");
+  if (can(m, "inventory") || can(m, "inventory-read") || can(m, "orders") || m.role === "Accounting") use("products");
   if (owner) { use("productCosts", "product_costs"); use("stockMoves", "stock_moves"); }
   if (owner || can(m,"payroll")) use("members");
   else if (can(m,"inventory")) use("stockMoves", "stock_moves");
   if (can(m,"customers") || can(m,"orders") || m.role === "Warehouse") use("customers");
-  else if (m.role === "Client Viewer") use("customers", "customer_names");
+  else if (m.role === "Client Viewer" || m.role === "Accounting") use("customers", "customer_names");
   if (orderAccess) {
     available.orders = m.role === "Client Viewer" ? c("order_summaries") : m.role === "Live Seller" ? by("orders", "seller", m.email) : c("orders");
     use("items", "order_items");
   }
-  if (can(m,"payments") || can(m,"orders")) use("payments");
+  if (can(m,"payments")) use("payments");
   if (can(m,"cod")) use("cod");
   if (can(m,"cod")) use("remittances");
   if (owner) use("expenses");
