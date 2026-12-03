@@ -15,7 +15,7 @@ const nvalue = (v:unknown) => Number(v)||0;
 const auditRow = (m:{email:string}, action:string,target:string,detail="")=>audit(m.email,action,target,detail);
 
 export async function POST(request: Request) {
-  const m = await member();
+  const m = await member(request);
   if (!m) return bad("Access is restricted.",403);
   if (m.role === "Client Viewer") return bad("Client Viewer access is read only.",403);
   let body: Data;

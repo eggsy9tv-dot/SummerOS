@@ -2,8 +2,8 @@ import { allowed, bad, db, member } from "@/lib/server";
 import { seedDemoData } from "@/lib/demo";
 
 export const dynamic = "force-dynamic";
-export async function GET() {
-  const user = await member();
+export async function GET(request: Request) {
+  const user = await member(request);
   if (!user) return bad("Access is restricted. Ask the owner to add your account.", 403);
   if (user.role === "Owner") await seedDemoData(user.email, true);
   const q = async (sql: string) => (await db().prepare(sql).all()).results;

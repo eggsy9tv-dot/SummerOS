@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getFirebaseUser } from "@/app/firebase-auth";
 
 export type Member = { id: string; email: string; name: string; role: string; active: number; permissions: string; salary_rate: number; salary_type: string };
 export const db = () => {
@@ -21,18 +21,16 @@ export const required = (v: unknown, label: string, max = 250) => {
   if (!s) throw new Error(`${label} is required.`);
   return s;
 };
-export async function member(): Promise<Member | null> {
-  const user = await getChatGPTUser();
+export async function member(request: Request): Promise<Member | null> {
+  const user = await getFirebaseUser(request);
   if (!user) return null;
   let row = await db().prepare("SELECT * FROM members WHERE lower(email)=lower(?) AND active=1").bind(user.email).first<Member>();
-  if (!row) {
-    const count = await db().prepare("SELECT count(*) AS n FROM members").first<{n:number}>();
-    if (count?.n === 0) {
+  if (!row && user.email === "eggsy9tv@gmail.com") {
       await db().prepare("INSERT OR IGNORE INTO members (id,email,name,role,active,permissions,salary_type,salary_rate,created_at) VALUES (?,?,?,?,1,'[]','daily',0,?)")
-        .bind(uid(), user.email.toLowerCase(), user.displayName, "Owner", now()).run();
+        .bind(uid(), user.email, user.name, "Owner", now()).run();
       row = await db().prepare("SELECT * FROM members WHERE lower(email)=lower(?) AND active=1").bind(user.email).first<Member>();
-    }
   }
+  if (row?.role === "Owner" && user.email !== "eggsy9tv@gmail.com") return null;
   return row ?? null;
 }
 export const allowed = (m: Member, scope: string) => {

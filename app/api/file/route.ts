@@ -4,7 +4,7 @@ import { allowed, bad, member, uid } from "@/lib/server";
 export const dynamic = "force-dynamic";
 const scopes:Record<string,string>={payment:"payments",remittance:"cod",receipt:"expenses",evidence:"returns"};
 export async function POST(request:Request) {
-  const m=await member();
+  const m=await member(request);
   if(!m) return bad("Access denied.",403);
   const form=await request.formData();
   const kind=String(form.get("kind")||"");
@@ -18,7 +18,7 @@ export async function POST(request:Request) {
   return Response.json({key});
 }
 export async function GET(request:Request) {
-  const m=await member();
+  const m=await member(request);
   if(!m) return bad("Access denied.",403);
   const key=new URL(request.url).searchParams.get("key")||"";
   const kind=key.split("/")[0];
