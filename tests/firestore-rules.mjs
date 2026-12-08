@@ -169,6 +169,30 @@ try {
   confirmHeld.set(admin.doc('cod/reserved-order-2'),{id:'reserved-order-2',order_id:'reserved-order-2',expected:300,remitted_total:0,due_at:null,remarks:''});
   await assertSucceeds(confirmHeld.commit());
   await assertSucceeds(admin.doc('payments/'+heldDeposit.id).get());
+  // Advance reservations may start at zero stock. Only physically held boxes
+  // are returned on cancellation; missing boxes are taken from later stock in.
+  const advance={...reservationWithDeposit,id:'advance-1',ref:'RES-ADVANCE-1',order_id:'advance-order-1',
+    total:1000,down_payment:0,verified_total:0,
+    lines:[{product_id:'top-01',name:'Summer top',code:'TOP-01',quantity:2,allocated_quantity:0,price:500,freebie:0,note:''}]};
+  await assertSucceeds(admin.doc('reservations/advance-1').set(advance));
+  await assertSucceeds(admin.doc('reservations/advance-1').update({status:'Cancelled'}));
+  const advanceToFulfill={...advance,id:'advance-2',ref:'RES-ADVANCE-2',order_id:'advance-order-2',total:500,
+    lines:[{...advance.lines[0],quantity:1}]};
+  await assertSucceeds(admin.doc('reservations/advance-2').set(advanceToFulfill));
+  const restock=admin.batch();
+  restock.update(admin.doc('products/top-01'),{stock:1});
+  restock.set(admin.doc('stock_moves/restock-advance'),{id:'restock-advance',product_id:'top-01',quantity:1,kind:'Stock in',reference:'',note:'Arrived',actor:'admin@example.com',created_at:now});
+  await assertSucceeds(restock.commit());
+  const advanceOrder={...sale,id:'advance-order-2',ref:'SUM-ADVANCE-2',reservation_id:'advance-2'};
+  const advanceSummary=Object.fromEntries(Object.entries(advanceOrder).filter(([key])=>!['seller','stock_restored','notes','reservation_id'].includes(key)));
+  const fulfill=admin.batch();
+  fulfill.update(admin.doc('reservations/advance-2'),{status:'Confirmed'});
+  fulfill.set(admin.doc('orders/advance-order-2'),advanceOrder);
+  fulfill.set(admin.doc('order_summaries/advance-order-2'),advanceSummary);
+  fulfill.set(admin.doc('order_items/advance-item'),{id:'advance-item',order_id:'advance-order-2',product_id:'top-01',name:'Summer top',code:'TOP-01',quantity:1,price:500,freebie:0,note:''});
+  fulfill.update(admin.doc('products/top-01'),{stock:0});
+  fulfill.set(admin.doc('stock_moves/advance-fulfilled'),{id:'advance-fulfilled',product_id:'top-01',quantity:-1,kind:'Advance order',reference:'SUM-ADVANCE-2',note:'Reserved boxes fulfilled',actor:'admin@example.com',created_at:now});
+  await assertSucceeds(fulfill.commit());
   await assertFails(viewer.doc('products/new').set({ id: 'new' }));
   // Super Admin can change her own salary but not alter her own privileges.
   const andreaRef=superAdmin.doc('members/andreaalexiscalope@gmail.com');

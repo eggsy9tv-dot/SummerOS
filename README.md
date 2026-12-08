@@ -25,12 +25,15 @@ account and assigns the new one. A Client Viewer sees limited operational detail
 contact information, capital, or payroll. The owner can insert and clear a
 clearly labeled sample dataset in Settings.
 
-**Reservations** hold available boxes until staff confirm them as orders or
-cancel and release stock. Staff can enter an ETA or mark the release date as
-pending, and can update the ETA without releasing stock. Optional down payments
-appear in Payments for review and carry into the converted order. Reservations
-are excluded from sales until confirmed. Reservations with a pending or verified
-down payment must be converted and handled through the order refund flow.
+**Reservations** support advance orders even with zero available stock. Any
+available boxes are held immediately; missing boxes remain awaiting stock.
+Staff can set an ETA or mark the release date as pending and update it later.
+Before conversion to an order, missing boxes must be received into inventory;
+conversion deducts only those boxes and never deducts held boxes twice.
+Cancellation releases only boxes that were held. Optional down payments appear
+in Payments for review and carry into the converted order. Reservations stay
+outside sales until confirmed. Reservations with a pending or verified down
+payment must be converted and handled through the order refund flow.
 
 `andreaalexiscalope@gmail.com` is assigned **Super Admin**. Super Admin has the
 same business module and approval access as Owner, including capital, profit,

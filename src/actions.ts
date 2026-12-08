@@ -110,11 +110,12 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
       const paidAt=deposit>0?paymentTimestamp(body.paymentDate,body.paymentTime):null;
       await runTransaction(firestore,async tx=>{
         const snaps=await Promise.all(prepared.map(p=>tx.get(ref("products",p.product_id))));
-        snaps.forEach((snap,i)=>{if(!snap.exists()||snap.data()!.stock<prepared[i].quantity)throw Error(`Not enough stock for ${prepared[i].code}.`)});
-        const record={id:key,ref:reservationRef,customer_id:customer.id,channel,payment_mode:mode,seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,down_payment:deposit,verified_total:0,lines:prepared,status:"Held",reserved_until:until,notes:str(body.notes,1000),order_id:orderId,created_at:t};
+        snaps.forEach((snap,i)=>{if(!snap.exists())throw Error(`Product ${prepared[i].code} no longer exists.`)});
+        const reservedLines=prepared.map((p,i)=>({...p,allocated_quantity:Math.min(p.quantity,snaps[i].data()!.stock)}));
+        const record={id:key,ref:reservationRef,customer_id:customer.id,channel,payment_mode:mode,seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,down_payment:deposit,verified_total:0,lines:reservedLines,status:"Held",reserved_until:until,notes:str(body.notes,1000),order_id:orderId,created_at:t};
         tx.set(ref("reservations",key),record);
         if(deposit>0)tx.set(ref("payments",orderId+"-initial"),{id:orderId+"-initial",order_id:orderId,reservation_id:key,amount:deposit,method:depositMethod,status:"Pending",reference:str(body.initialReference,100),proof_key:null,verified_by:null,created_at:t,paid_at:paidAt,is_down_payment:1});
-        prepared.forEach((p,i)=>{tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.product_id,quantity:-p.quantity,kind:"Reservation",reference:reservationRef,note:"Stock held",actor,created_at:t})});
+        reservedLines.forEach((p,i)=>{if(!p.allocated_quantity)return;tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.allocated_quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.product_id,quantity:-p.allocated_quantity,kind:"Reservation",reference:reservationRef,note:"Stock held",actor,created_at:t})});
         const a=audit(actor,"reservation.created",reservationRef);tx.set(ref("audit",a.id),a);
       });return {ok:true,ref:reservationRef};
     }
@@ -128,13 +129,17 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
           if(deposit?.exists()&&deposit.data().status!=="Rejected")throw Error("This reservation has a down payment. Confirm it as an order, then use the order refund and cancellation flow.");
           const products=await Promise.all(lines.map(line=>tx.get(ref("products",line.product_id))));
           products.forEach((p,i)=>{if(!p.exists())throw Error(`Product ${lines[i].code} no longer exists.`)});
-          products.forEach((p,i)=>{tx.update(p.ref,{stock:p.data()!.stock+lines[i].quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:lines[i].quantity,kind:"Reservation cancelled",reference:r.ref,note:"Stock released",actor,created_at:t})});
+          products.forEach((p,i)=>{const held=lines[i].allocated_quantity??lines[i].quantity;if(!held)return;tx.update(p.ref,{stock:p.data()!.stock+held});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:held,kind:"Reservation cancelled",reference:r.ref,note:"Stock released",actor,created_at:t})});
           tx.update(snap.ref,{status:"Cancelled"});
         }else{
+          const unallocated=lines.map(line=>line.quantity-(line.allocated_quantity??line.quantity));
+          const incoming=await Promise.all(lines.map((line,i)=>unallocated[i]?tx.get(ref("products",line.product_id)):Promise.resolve(null)));
+          incoming.forEach((p,i)=>{if(unallocated[i]&&(!p?.exists()||p.data()!.stock<unallocated[i]))throw Error(`Awaiting ${unallocated[i]} box(es) of ${lines[i].code}. Add stock before confirming this advance order.`)});
           const orderId=r.order_id||id(),orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${orderId.slice(0,8).toUpperCase()}`;
           const order={id:orderId,ref:orderRef,reservation_id:r.id,customer_id:r.customer_id,channel:r.channel,payment_mode:r.payment_mode,status:"Confirmed",seller:r.seller,shipping_fee:r.shipping_fee,discount:r.discount,total:r.total,verified_total:r.verified_total||0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:r.notes,created_at:t};
           tx.set(ref("orders",orderId),order);tx.set(ref("order_summaries",orderId),orderSummary(order));
           lines.forEach(line=>{const lineId=id();tx.set(ref("order_items",lineId),{id:lineId,order_id:orderId,product_id:line.product_id,name:line.name,code:line.code,quantity:line.quantity,price:line.price,freebie:line.freebie,note:line.note})});
+          incoming.forEach((p,i)=>{if(!p||!unallocated[i])return;tx.update(p.ref,{stock:p.data()!.stock-unallocated[i]});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:-unallocated[i],kind:"Advance order",reference:orderRef,note:"Reserved boxes fulfilled",actor,created_at:t})});
           if(r.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:money(r.total-(r.verified_total||0)),remitted_total:0,due_at:null,remarks:""});
           tx.update(snap.ref,{status:"Confirmed",order_id:orderId});
         }
