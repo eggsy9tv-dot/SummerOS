@@ -140,6 +140,35 @@ try {
   await assertFails(admin.doc('reservations/reservation-1').update({total:1}));
   await assertSucceeds(admin.doc('reservations/reservation-1').update({status:'Cancelled'}));
   await assertFails(admin.doc('reservations/reservation-1').update({status:'Confirmed',order_id:'order-1'}));
+  // A reservation can have a pending release date and a deposit before the order exists.
+  const reservationWithDeposit={...reservation,id:'reservation-2',ref:'RES-DEPOSIT',
+    reserved_until:'Pending release date',order_id:'reserved-order-2',down_payment:200,verified_total:0};
+  const heldDeposit={id:'reserved-order-2-initial',order_id:'reserved-order-2',reservation_id:'reservation-2',
+    amount:200,method:'GCash',status:'Pending',reference:'deposit reference',proof_key:null,
+    verified_by:null,created_at:now,paid_at:now,is_down_payment:1};
+  const reserveWithDeposit=admin.batch();
+  reserveWithDeposit.set(admin.doc('reservations/reservation-2'),reservationWithDeposit);
+  reserveWithDeposit.set(admin.doc('payments/'+heldDeposit.id),heldDeposit);
+  reserveWithDeposit.update(admin.doc('products/top-01'),{stock:0});
+  await assertSucceeds(reserveWithDeposit.commit());
+  await assertSucceeds(admin.doc('reservations/reservation-2').update({reserved_until:'2099-01-01'}));
+  await assertFails(admin.doc('reservations/reservation-2').update({status:'Cancelled'}));
+  await assertFails(admin.doc('reservations/reservation-2').update({verified_total:200}));
+  const verifyHeld=admin.batch();
+  verifyHeld.update(admin.doc('payments/'+heldDeposit.id),{status:'Verified',verified_by:'admin@example.com'});
+  verifyHeld.update(admin.doc('reservations/reservation-2'),{verified_total:200});
+  await assertSucceeds(verifyHeld.commit());
+  const converted={...sale,id:'reserved-order-2',ref:'SUM-RESERVED-2',reservation_id:'reservation-2',
+    payment_mode:'COD',verified_total:200};
+  const convertedSummary=Object.fromEntries(Object.entries(converted).filter(([key])=>!['seller','stock_restored','notes','reservation_id'].includes(key)));
+  const confirmHeld=admin.batch();
+  confirmHeld.update(admin.doc('reservations/reservation-2'),{status:'Confirmed'});
+  confirmHeld.set(admin.doc('orders/reserved-order-2'),converted);
+  confirmHeld.set(admin.doc('order_summaries/reserved-order-2'),convertedSummary);
+  confirmHeld.set(admin.doc('order_items/reserved-item'),{id:'reserved-item',order_id:'reserved-order-2',product_id:'top-01',name:'Summer top',code:'TOP-01',quantity:1,price:500,freebie:0,note:''});
+  confirmHeld.set(admin.doc('cod/reserved-order-2'),{id:'reserved-order-2',order_id:'reserved-order-2',expected:300,remitted_total:0,due_at:null,remarks:''});
+  await assertSucceeds(confirmHeld.commit());
+  await assertSucceeds(admin.doc('payments/'+heldDeposit.id).get());
   await assertFails(viewer.doc('products/new').set({ id: 'new' }));
   // Super Admin can change her own salary but not alter her own privileges.
   const andreaRef=superAdmin.doc('members/andreaalexiscalope@gmail.com');

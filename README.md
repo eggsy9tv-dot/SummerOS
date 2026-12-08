@@ -26,9 +26,11 @@ contact information, capital, or payroll. The owner can insert and clear a
 clearly labeled sample dataset in Settings.
 
 **Reservations** hold available boxes until staff confirm them as orders or
-cancel and release stock. Past-due holds remain visible for manual review.
-They are excluded from sales until confirmed. Payment is recorded in Payments
-after conversion.
+cancel and release stock. Staff can enter an ETA or mark the release date as
+pending, and can update the ETA without releasing stock. Optional down payments
+appear in Payments for review and carry into the converted order. Reservations
+are excluded from sales until confirmed. Reservations with a pending or verified
+down payment must be converted and handled through the order refund flow.
 
 `andreaalexiscalope@gmail.com` is assigned **Super Admin**. Super Admin has the
 same business module and approval access as Owner, including capital, profit,

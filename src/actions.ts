@@ -17,6 +17,12 @@ function paymentTimestamp(dateValue:unknown,timeValue:unknown) {
   if(!Number.isFinite(paidAt.getTime())||paidAt.getTime()>Date.now()+60000||new Date(paidAt.getTime()+28800000).toISOString().slice(0,16)!==paymentDate+"T"+paymentTime)throw Error("Enter a valid payment date and time, not in the future.");
   return paidAt.toISOString();
 }
+function releaseEta(body:Row) {
+  if(body.releaseTiming==="Pending release date")return "Pending release date";
+  const eta=required(body.reservedUntil,"ETA / release date",10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(eta)||!Number.isFinite(Date.parse(eta))||new Date(eta+"T00:00:00Z").toISOString().slice(0,10)!==eta)throw Error("Enter a valid ETA / release date.");
+  return eta;
+}
 const audit = (actor: string, action: string, target: string, detail = "") => ({id: id(), actor, action, target, detail, created_at: now()});
 const orderSummary = (o: Row) => ({id:o.id,ref:o.ref,customer_id:o.customer_id,channel:o.channel,payment_mode:o.payment_mode,status:o.status,shipping_fee:o.shipping_fee,discount:o.discount,total:o.total,verified_total:o.verified_total,tracking:o.tracking,courier:o.courier,shipped_at:o.shipped_at,delivered_at:o.delivered_at,created_at:o.created_at});
 const item = async (table: string, key: string) => {
@@ -34,7 +40,7 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
   needs(m.role !== "Client Viewer");
   const owner = m.role === "Owner" || m.role === "Super Admin";
   const scoped: Record<string,string> = {
-    product:"owner",stock:"inventory",customer:"customers",customerPin:"customers",restrict:"customers",order:"orders",orderStatus:"orders",reservation:"orders",reservationStatus:"orders",packed:"orders-read",
+    product:"owner",stock:"inventory",customer:"customers",customerPin:"customers",restrict:"customers",order:"orders",orderStatus:"orders",reservation:"orders",reservationStatus:"orders",reservationEta:"orders",packed:"orders-read",
     payment:"payments",verifyPayment:"payments",codUpdate:"cod",remittance:"cod",bulkRemittance:"cod",expense:"expenses",
     task:"owner",taskProgress:"tasks",taskReview:"owner",member:"owner",attendance:"attendance",attendanceCorrection:"owner",payroll:"payroll",releasePayroll:"payroll",
     return:"returns",approveReturn:"owner",concern:"concerns",concernStatus:"concerns",invoiceTemplate:"owner",
@@ -91,19 +97,23 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
         const p=await item("products",pid);if(!p)throw Error("Product no longer exists.");
         return {product_id:pid,quantity,name:p.name,code:p.code,price:line.freebie?0:p.price,freebie:line.freebie?1:0,note:str(line.note,500)};
       }));
-      const until=required(body.reservedUntil,"Reservation date",10);
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(until)||Number.isNaN(Date.parse(until))||until<new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()))throw Error("Choose today or a future reservation date.");
+      const until=releaseEta(body);
       const shipping=amount(body.shippingFee,true),discount=amount(body.discount,true);
       const total=money(prepared.reduce((s,p)=>s+p.price*p.quantity,0)+shipping-discount);
       if(total<0)throw Error("Discount exceeds the total.");
       const mode=choice(body.paymentMode,["GCash","Bank transfer","Cash","COD"],"payment mode");
       const channel=choice(body.channel,["Live selling","Direct PM"],"sales channel");
       const reservationRef=`RES-${t.slice(0,10).replaceAll("-","")}-${key.slice(0,8).toUpperCase()}`;
+      const orderId=id(),deposit=amount(body.initialAmount,true);
+      if(deposit>total)throw Error("Down payment exceeds the reservation total.");
+      const depositMethod=deposit>0?(mode==="COD"?choice(body.initialMethod,["GCash","Bank transfer","Cash"],"down payment method"):mode):null;
+      const paidAt=deposit>0?paymentTimestamp(body.paymentDate,body.paymentTime):null;
       await runTransaction(firestore,async tx=>{
         const snaps=await Promise.all(prepared.map(p=>tx.get(ref("products",p.product_id))));
         snaps.forEach((snap,i)=>{if(!snap.exists()||snap.data()!.stock<prepared[i].quantity)throw Error(`Not enough stock for ${prepared[i].code}.`)});
-        const record={id:key,ref:reservationRef,customer_id:customer.id,channel,payment_mode:mode,seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,lines:prepared,status:"Held",reserved_until:until,notes:str(body.notes,1000),order_id:null,created_at:t};
+        const record={id:key,ref:reservationRef,customer_id:customer.id,channel,payment_mode:mode,seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,down_payment:deposit,verified_total:0,lines:prepared,status:"Held",reserved_until:until,notes:str(body.notes,1000),order_id:orderId,created_at:t};
         tx.set(ref("reservations",key),record);
+        if(deposit>0)tx.set(ref("payments",orderId+"-initial"),{id:orderId+"-initial",order_id:orderId,reservation_id:key,amount:deposit,method:depositMethod,status:"Pending",reference:str(body.initialReference,100),proof_key:null,verified_by:null,created_at:t,paid_at:paidAt,is_down_payment:1});
         prepared.forEach((p,i)=>{tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.product_id,quantity:-p.quantity,kind:"Reservation",reference:reservationRef,note:"Stock held",actor,created_at:t})});
         const a=audit(actor,"reservation.created",reservationRef);tx.set(ref("audit",a.id),a);
       });return {ok:true,ref:reservationRef};
@@ -113,20 +123,32 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
       await runTransaction(firestore,async tx=>{
         const snap=await tx.get(ref("reservations",reservationId));if(!snap.exists()||snap.data().status!=="Held")throw Error("Reservation is no longer held.");
         const r=snap.data(),lines=r.lines as Row[];
+        const deposit=r.order_id?await tx.get(ref("payments",r.order_id+"-initial")):null;
         if(status==="Cancelled"){
+          if(deposit?.exists()&&deposit.data().status!=="Rejected")throw Error("This reservation has a down payment. Confirm it as an order, then use the order refund and cancellation flow.");
           const products=await Promise.all(lines.map(line=>tx.get(ref("products",line.product_id))));
           products.forEach((p,i)=>{if(!p.exists())throw Error(`Product ${lines[i].code} no longer exists.`)});
           products.forEach((p,i)=>{tx.update(p.ref,{stock:p.data()!.stock+lines[i].quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:lines[i].quantity,kind:"Reservation cancelled",reference:r.ref,note:"Stock released",actor,created_at:t})});
           tx.update(snap.ref,{status:"Cancelled"});
         }else{
-          const orderId=id(),orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${orderId.slice(0,8).toUpperCase()}`;
-          const order={id:orderId,ref:orderRef,customer_id:r.customer_id,channel:r.channel,payment_mode:r.payment_mode,status:"Confirmed",seller:r.seller,shipping_fee:r.shipping_fee,discount:r.discount,total:r.total,verified_total:0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:r.notes,created_at:t};
+          const orderId=r.order_id||id(),orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${orderId.slice(0,8).toUpperCase()}`;
+          const order={id:orderId,ref:orderRef,reservation_id:r.id,customer_id:r.customer_id,channel:r.channel,payment_mode:r.payment_mode,status:"Confirmed",seller:r.seller,shipping_fee:r.shipping_fee,discount:r.discount,total:r.total,verified_total:r.verified_total||0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:r.notes,created_at:t};
           tx.set(ref("orders",orderId),order);tx.set(ref("order_summaries",orderId),orderSummary(order));
           lines.forEach(line=>{const lineId=id();tx.set(ref("order_items",lineId),{id:lineId,order_id:orderId,product_id:line.product_id,name:line.name,code:line.code,quantity:line.quantity,price:line.price,freebie:line.freebie,note:line.note})});
-          if(r.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:r.total,remitted_total:0,due_at:null,remarks:""});
+          if(r.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:money(r.total-(r.verified_total||0)),remitted_total:0,due_at:null,remarks:""});
           tx.update(snap.ref,{status:"Confirmed",order_id:orderId});
         }
         const a=audit(actor,status==="Cancelled"?"reservation.cancelled":"reservation.confirmed",r.ref);tx.set(ref("audit",a.id),a);
+      });return {ok:true};
+    }
+    case "reservationEta": {
+      const reservationId=required(body.reservationId,"Reservation"),eta=releaseEta(body);
+      await runTransaction(firestore,async tx=>{
+        const target=ref("reservations",reservationId),snap=await tx.get(target);
+        if(!snap.exists()||snap.data().status!=="Held")throw Error("Only a held reservation can change its ETA.");
+        if(snap.data().reserved_until===eta)throw Error("Choose a different ETA.");
+        tx.update(target,{reserved_until:eta});
+        const a=audit(actor,"reservation.eta",snap.data().ref,eta);tx.set(ref("audit",a.id),a);
       });return {ok:true};
     }
     case "order": {
@@ -199,14 +221,26 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
     case "verifyPayment": {
       await runTransaction(firestore,async tx=>{
         const p=await tx.get(ref("payments",String(body.paymentId)));if(!p.exists()||p.data().status!=="Pending")throw Error("Payment no longer pending.");
-        const o=await tx.get(ref("orders",p.data().order_id));if(!o.exists())throw Error("Order not found.");
-        const cod=o.data().payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
-        const next=body.verified?"Verified":"Rejected",verified=o.data().verified_total+(next==="Verified"?p.data().amount:0);
-        if(verified+(cod?.exists()?Number(cod.data()!.remitted_total||0):0)>o.data().total+.001)throw Error("Verified payments plus existing COD remittances exceed the order total.");
+        const o=await tx.get(ref("orders",p.data().order_id));
+        const reservation=!o.exists()&&p.data().reservation_id?await tx.get(ref("reservations",p.data().reservation_id)):null;
+        const r=reservation?.data();
+        if(!o.exists()&&(!r||r.status!=="Held"||r.order_id!==p.data().order_id))throw Error("Order or reservation not found.");
+        if(r&&reservation){
+          const next=body.verified?"Verified":"Rejected",verified=(r.verified_total||0)+(next==="Verified"?p.data().amount:0);
+          if(verified>r.total+.001)throw Error("Verified deposits exceed the reservation total.");
+          tx.update(p.ref,{status:next,verified_by:actor});
+          if(next==="Verified")tx.update(reservation.ref,{verified_total:verified});
+          const a=audit(actor,"reservation.payment.reviewed",p.id,next);tx.set(ref("audit",a.id),a);
+          return;
+        }
+        const orderData=o.data();if(!orderData)throw Error("Order not found.");
+        const cod=orderData.payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
+        const next=body.verified?"Verified":"Rejected",verified=orderData.verified_total+(next==="Verified"?p.data().amount:0);
+        if(verified+(cod?.exists()?Number(cod.data()!.remitted_total||0):0)>orderData.total+.001)throw Error("Verified payments plus existing COD remittances exceed the order total.");
         tx.update(p.ref,{status:next,verified_by:actor});
-        const status=next==="Verified"&&o.data().payment_mode!=="COD"&&o.data().status==="Confirmed"&&verified>=o.data().total?"Paid":o.data().status;
+        const status=next==="Verified"&&orderData.payment_mode!=="COD"&&orderData.status==="Confirmed"&&verified>=orderData.total?"Paid":orderData.status;
         tx.update(o.ref,{verified_total:verified,status});tx.update(ref("order_summaries",o.id),{verified_total:verified,status});
-        if(cod?.exists()&&next==="Verified")tx.update(cod.ref,{expected:money(Math.max(0,o.data().total-verified))});
+        if(cod?.exists()&&next==="Verified")tx.update(cod.ref,{expected:money(Math.max(0,orderData.total-verified))});
         const a=audit(actor,"payment.reviewed",p.id,next);tx.set(ref("audit",a.id),a);
       });return {ok:true};
     }

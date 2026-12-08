@@ -43,7 +43,9 @@ service cloud.firestore {
     }
     function validCustomerName(d) { return core(d,['id','name','restricted','created_at']) && filled(d.id,100) && filled(d.name,250) && d.restricted in [0,1] && filled(d.created_at,40); }
     function validOrder(d) {
-      return core(d,['id','ref','customer_id','channel','payment_mode','status','seller','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','stock_restored','notes','created_at'])
+      return d.keys().hasAll(['id','ref','customer_id','channel','payment_mode','status','seller','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','stock_restored','notes','created_at'])
+        && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','status','seller','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','stock_restored','notes','created_at','reservation_id'])
+        && optionalText(d.get('reservation_id',null),100)
         && filled(d.id,100) && filled(d.ref,100) && filled(d.customer_id,100)
         && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD']
         && d.status in ['Confirmed','Paid','Shipped','Delivered','Cancelled','RTS']
@@ -70,13 +72,16 @@ service cloud.firestore {
         && optionalText(d.shipped_at,40) && optionalText(d.delivered_at,40) && filled(d.created_at,40);
     }
     function validReservation(d) {
-      return core(d,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','lines','status','reserved_until','notes','order_id','created_at'])
+      return d.keys().hasAll(['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','lines','status','reserved_until','notes','order_id','created_at'])
+        && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','down_payment','verified_total','lines','status','reserved_until','notes','order_id','created_at'])
         && filled(d.id,100) && filled(d.ref,100) && filled(d.customer_id,100)
         && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD']
         && filled(d.seller,200) && number(d.shipping_fee) && number(d.discount) && number(d.total)
+        && number(d.get('down_payment',0)) && d.get('down_payment',0) <= d.total
+        && number(d.get('verified_total',0)) && d.get('verified_total',0) <= d.get('down_payment',0)
         && d.lines is list && d.lines.size() > 0 && d.lines.size() <= 20
         && d.status in ['Held','Confirmed','Cancelled']
-        && d.reserved_until is string && d.reserved_until.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.reserved_until is string && (d.reserved_until == 'Pending release date' || d.reserved_until.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
         && text(d.notes,1000) && optionalText(d.order_id,100) && filled(d.created_at,40);
     }
     function validMove(d) {
@@ -86,7 +91,7 @@ service cloud.firestore {
         && text(d.reference,100) && text(d.note,500) && d.actor == email() && filled(d.created_at,40);
     }
     function validPayment(d) {
-      return d.keys().hasAll(['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at']) && d.keys().hasOnly(['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at','is_down_payment','paid_at']) && d.get('is_down_payment',0) in [0,1] && text(d.get('paid_at',''),40)
+      return d.keys().hasAll(['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at']) && d.keys().hasOnly(['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at','is_down_payment','paid_at','reservation_id']) && d.get('is_down_payment',0) in [0,1] && text(d.get('paid_at',''),40) && optionalText(d.get('reservation_id',null),100)
         && filled(d.id,100) && filled(d.order_id,100) && number(d.amount) && d.amount > 0
         && d.method in ['GCash','Bank transfer','Cash'] && d.status in ['Pending','Verified','Rejected']
         && text(d.reference,100) && optionalText(d.proof_key,200) && optionalText(d.verified_by,200)
@@ -136,27 +141,47 @@ service cloud.firestore {
     }
     match /orders/{orderId} {
       allow read: if can('orders-read',['Admin','Warehouse','Accounting']) || (hasRole(['Live Seller']) && resource.data.seller == email());
-      allow create: if can('orders',['Admin','Live Seller']) && validOrder(request.resource.data) && request.resource.data.id == orderId && ((request.resource.data.status == 'Confirmed' && request.resource.data.verified_total == 0) || (owner() && orderId.matches('^demo-.*'))) && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
-      allow update: if validOrder(request.resource.data) && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','notes','created_at']) && (
+      allow create: if can('orders',['Admin','Live Seller']) && validOrder(request.resource.data) && request.resource.data.id == orderId && ((request.resource.data.status == 'Confirmed' && request.resource.data.verified_total == 0 && !request.resource.data.keys().hasAny(['reservation_id'])) || validReservedOrder(request.resource.data,orderId) || (owner() && orderId.matches('^demo-.*'))) && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
+      allow update: if validOrder(request.resource.data) && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','notes','created_at','reservation_id']) && (
         (can('orders',['Admin','Live Seller']) && request.resource.data.verified_total == resource.data.verified_total && !(resource.data.status in ['Cancelled','RTS'])) ||
         (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total','status']) && request.resource.data.verified_total >= resource.data.verified_total && request.resource.data.verified_total <= resource.data.total) ||
         (owner() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock_restored']) && resource.data.stock_restored == 0 && request.resource.data.stock_restored == 1)
       );
       allow delete: if owner();
     }
+    function validReservedOrder(d,orderId) {
+      let reservation = getAfter(/databases/$(database)/documents/reservations/$(d.get('reservation_id',''))).data;
+      return filled(d.get('reservation_id',''),100) && d.status == 'Confirmed'
+        && reservation.status == 'Confirmed' && reservation.order_id == orderId
+        && d.customer_id == reservation.customer_id && d.total == reservation.total
+        && d.verified_total == reservation.get('verified_total',0);
+    }
     match /reservations/{reservationId} {
       allow read: if can('orders-read',['Admin','Warehouse','Accounting']) || (hasRole(['Live Seller']) && resource.data.seller == email());
       allow create: if can('orders',['Admin','Live Seller']) && validReservation(request.resource.data)
         && request.resource.data.id == reservationId && request.resource.data.status == 'Held'
-        && request.resource.data.order_id == null && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
-      allow update: if can('orders',['Admin','Live Seller']) && validReservation(request.resource.data)
-        && resource.data.status == 'Held' && request.resource.data.status in ['Confirmed','Cancelled']
-        && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','lines','reserved_until','notes','created_at'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','order_id'])
-        && (request.resource.data.status == 'Cancelled' && request.resource.data.order_id == null
-          || request.resource.data.status == 'Confirmed' && filled(request.resource.data.order_id,100))
-        && (owner() || role() != 'Live Seller' || resource.data.seller == email());
+        && request.resource.data.get('verified_total',0) == 0
+        && (request.resource.data.order_id == null || filled(request.resource.data.order_id,100))
+        && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
+      allow update: if validReservation(request.resource.data) && resource.data.status == 'Held' && (
+        (can('orders',['Admin','Live Seller']) && (owner() || role() != 'Live Seller' || resource.data.seller == email())
+          && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','down_payment','verified_total','lines','notes','created_at'])
+          && ((request.resource.data.status == resource.data.status && request.resource.data.order_id == resource.data.order_id
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reserved_until']))
+            || (request.resource.data.status in ['Confirmed','Cancelled'] && request.resource.data.reserved_until == resource.data.reserved_until
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','order_id'])
+              && (request.resource.data.status == 'Confirmed' && filled(request.resource.data.order_id,100)
+                || request.resource.data.status == 'Cancelled' && request.resource.data.order_id == resource.data.order_id && noReservationDeposit(resource.data)))))
+        || (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total'])
+          && request.resource.data.get('verified_total',0) > resource.data.get('verified_total',0)
+          && resource.data.order_id != null
+          && getAfter(/databases/$(database)/documents/payments/$(resource.data.order_id + '-initial')).data.status == 'Verified'
+          && getAfter(/databases/$(database)/documents/payments/$(resource.data.order_id + '-initial')).data.amount == request.resource.data.get('verified_total',0) - resource.data.get('verified_total',0)));
       allow delete: if owner();
+    }
+    function noReservationDeposit(r) {
+      return r.order_id == null || !exists(/databases/$(database)/documents/payments/$(r.order_id + '-initial'))
+        || get(/databases/$(database)/documents/payments/$(r.order_id + '-initial')).data.status == 'Rejected';
     }
     match /order_summaries/{orderId} {
       allow read: if can('orders-read',['Admin','Live Seller','Warehouse','Accounting','Client Viewer']);
@@ -177,10 +202,17 @@ service cloud.firestore {
       allow delete: if owner();
     }
     function validDownPayment(d) { let orderPath = /databases/$(database)/documents/orders/$(d.order_id); let o = getAfter(orderPath).data; return !exists(orderPath) && (o.payment_mode == 'COD' || d.method == o.payment_mode) && d.status == 'Pending' && d.amount <= o.total && d.verified_by == null && (d.id == d.order_id + '-initial' || (o.payment_mode == 'COD' && can('payments',['Admin','Accounting']))); }
+    function validReservationDeposit(d) {
+      let r = getAfter(/databases/$(database)/documents/reservations/$(d.get('reservation_id',''))).data;
+      return filled(d.get('reservation_id',''),100) && r.status == 'Held' && r.order_id == d.order_id
+        && d.id == d.order_id + '-initial' && d.get('is_down_payment',0) == 1
+        && d.status == 'Pending' && d.verified_by == null && d.amount == r.get('down_payment',0)
+        && (r.payment_mode == 'COD' || d.method == r.payment_mode);
+    }
     match /payments/{paymentId} {
       allow read: if can('payments',['Admin','Accounting','Live Seller']);
-      allow create: if validPayment(request.resource.data) && request.resource.data.id == paymentId && request.resource.data.proof_key == null && ((request.resource.data.get('is_down_payment',0) == 0 && can('payments',['Admin','Accounting']) && (request.resource.data.status == 'Pending' || (owner() && paymentId.matches('^demo-.*')))) || (request.resource.data.get('is_down_payment',0) == 1 && can('orders',['Admin','Live Seller']) && validDownPayment(request.resource.data)));
-      allow update: if can('payments',['Admin','Accounting']) && validPayment(request.resource.data) && immutable(request.resource.data,['id','order_id','amount','method','reference','proof_key','created_at','is_down_payment','paid_at']) && resource.data.status == 'Pending' && request.resource.data.status in ['Verified','Rejected'] && request.resource.data.verified_by == email();
+      allow create: if validPayment(request.resource.data) && request.resource.data.id == paymentId && request.resource.data.proof_key == null && ((request.resource.data.get('is_down_payment',0) == 0 && !request.resource.data.keys().hasAny(['reservation_id']) && can('payments',['Admin','Accounting']) && (request.resource.data.status == 'Pending' || (owner() && paymentId.matches('^demo-.*')))) || (request.resource.data.get('is_down_payment',0) == 1 && can('orders',['Admin','Live Seller']) && (validReservationDeposit(request.resource.data) || (!request.resource.data.keys().hasAny(['reservation_id']) && validDownPayment(request.resource.data)))));
+      allow update: if can('payments',['Admin','Accounting']) && validPayment(request.resource.data) && immutable(request.resource.data,['id','order_id','amount','method','reference','proof_key','created_at','is_down_payment','paid_at','reservation_id']) && resource.data.status == 'Pending' && request.resource.data.status in ['Verified','Rejected'] && request.resource.data.verified_by == email();
       allow delete: if owner();
     }
     match /cod/{codId} {
