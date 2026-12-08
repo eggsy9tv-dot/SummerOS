@@ -2,6 +2,7 @@ import type { User } from "firebase/auth";
 import { collection, doc, getDoc, getDocs, onSnapshot, query, where, type Query, type Unsubscribe } from "firebase/firestore";
 import { firestore } from "../app/firebase-client";
 import { can, ownerEmail, type Member } from "./permissions";
+import { isUsernameEmail } from "./username";
 
 type Row = Record<string, any>;
 export type WorkspaceState = Record<string, any>;
@@ -10,7 +11,7 @@ const by = (name: string, field: string, value: string) => query(c(name), where(
 const rows = (snapshot: { docs: Array<{ data(): Row }> }) => snapshot.docs.map(d => d.data());
 
 export async function getMember(user: User): Promise<Member> {
-  if (!user.emailVerified || !user.email) throw Error("Verify your email first.");
+  if ((!user.emailVerified && !isUsernameEmail(user.email)) || !user.email) throw Error("Verify your email first.");
   const email = user.email.toLowerCase();
   if (email === ownerEmail) return {id: email, email, name: user.displayName || email, role: "Owner", active: 1, permissions: "[]", salary_type: "daily", salary_rate: 0};
   const found = await getDoc(doc(firestore, "members", email));
@@ -19,7 +20,7 @@ export async function getMember(user: User): Promise<Member> {
 }
 
 function visibleQueries(m: Member): Record<string, Query> {
-  const owner = m.role === "Owner";
+  const owner = m.role === "Owner" || m.role === "Super Admin";
   const orderAccess = can(m, "orders") || can(m, "orders-read") || m.role === "Accounting";
   const available: Record<string, Query> = {};
   const use = (key: string, name = key) => { available[key] = c(name); };
@@ -32,6 +33,7 @@ function visibleQueries(m: Member): Record<string, Query> {
   if (orderAccess) {
     available.orders = m.role === "Client Viewer" ? c("order_summaries") : m.role === "Live Seller" ? by("orders", "seller", m.email) : c("orders");
     use("items", "order_items");
+    if (m.role !== "Client Viewer") available.reservations = m.role === "Live Seller" ? by("reservations", "seller", m.email) : c("reservations");
   }
   if (can(m,"payments")) use("payments");
   if (can(m,"cod")) use("cod");
@@ -46,15 +48,19 @@ function visibleQueries(m: Member): Record<string, Query> {
   if (can(m,"concerns")) use("concerns");
   if (owner) use("audit");
   else if (m.role === "Warehouse") available.audit = by("audit", "action", "order.packed");
+  if (owner) { use("passwordRequests","password_requests"); use("accessRequests","access_requests"); }
+  if (owner) use("tasks");
+  else if (can(m,"tasks")) available.tasks = by("tasks","assignee",m.email);
   if (can(m,"orders")) use("settings");
   return available;
 }
 
 function assemble(m: Member, data: Record<string, Row[]>): WorkspaceState {
   const result: WorkspaceState = { me: {...m, permissions: JSON.parse(m.permissions || "[]")}, serverTime: new Date().toISOString() };
-  for (const key of ["products","stockMoves","customers","orders","items","payments","cod","remittances","expenses","members","attendance","payroll","returns","concerns","audit","settings"]) result[key] = data[key] || [];
-  if (m.role === "Owner") {
-    result.members = [m, ...result.members.filter((person: Member) => person.email !== m.email)];
+  for (const key of ["products","stockMoves","customers","orders","reservations","items","payments","cod","remittances","expenses","members","attendance","payroll","returns","concerns","audit","settings","tasks","passwordRequests","accessRequests"]) result[key] = data[key] || [];
+  if (m.role === "Owner" || m.role === "Super Admin") {
+    const root = {id:ownerEmail,email:ownerEmail,name:"Owner",role:"Owner",active:1,permissions:"[]",salary_type:"daily",salary_rate:0};
+    result.members = [m, ...(m.role === "Super Admin" ? [root] : []), ...result.members.filter((person: Member) => person.email !== m.email && person.email !== ownerEmail)];
     const cost = new Map((data.productCosts || []).map(p => [p.id, Number(p.capital || 0)]));
     result.products = result.products.map((p: Row) => ({...p, capital: cost.get(p.id) || 0}));
     result.items = result.items.map((i: Row) => ({...i, capital: cost.get(i.product_id) || 0}));

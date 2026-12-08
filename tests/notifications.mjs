@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import ts from "typescript";
+import {readFileSync} from "node:fs";
+const source=ts.transpileModule(readFileSync("src/notifications.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {buildNotifications}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const old="2026-12-01T00:00:00Z",recent="2026-12-02T01:00:00Z";
+const data={me:{id:"u",role:"Super Admin"},orders:[{id:"o",ref:"SUM-01",total:500,status:"Confirmed",created_at:old}],payments:[{id:"p",order_id:"o",amount:200,status:"Verified",created_at:old}],products:[{id:"stock",code:"A1",name:"Top",stock:0,low_at:2,created_at:old}],attendance:[{id:"a",member_id:"u",time_in_at:{toDate:()=>new Date(recent)}}],payroll:[{id:"salary",net:90000,period_start:"2026-12-01",period_end:"2026-12-02",created_at:old}],audit:[{id:"verify",action:"payment.reviewed",target:"p",detail:"Verified",created_at:recent},{id:"sale",action:"order.created",target:"SUM-01",created_at:recent},{id:"member",action:"member.saved",target:"private@example.com",created_at:recent}]};
+const owner=buildNotifications(data,["Orders","Payments","Inventory","Attendance","Payroll","Team & Access"],true);
+assert.equal(owner.filter(e=>e.id==="order:o").length,1);
+assert.equal(owner.find(e=>e.id==="payment-status:p:Verified").at,recent);
+assert.equal(owner.find(e=>e.id==="stock-alert:stock:0").title,"Sold out");
+assert.ok(owner.some(e=>e.id==="attendance:a:time_in_at"));
+assert.ok(owner.every(e=>!e.detail.includes("90000")));
+assert.ok(owner.some(e=>e.id==="audit:member"));
+const warehouse=buildNotifications({...data,me:{role:"Warehouse"}},["Orders","Inventory"],false);
+assert.ok(warehouse.every(e=>["Orders","Inventory"].includes(e.module)));
+assert.equal(warehouse.find(e=>e.id==="order:o").detail,"SUM-01");
+assert.ok(!warehouse.some(e=>e.detail.includes("private@example.com")));
+assert.deepEqual(buildNotifications(data,[],false),[]);
+const large=buildNotifications({orders:Array.from({length:120},(_,i)=>({id:String(i),ref:"REF"+i,total:1,created_at:old}))},["Orders"],false);
+assert.equal(large.length,100);
+console.log("Notification ordering, deduplication, permission filtering and limit tests passed.");
+
+const taskData={me:{email:"staff@example.com"},tasks:[{id:"one",title:"Pack",assignee:"staff@example.com",due_date:"2020-01-01",status:"In progress",assigned_at:old,updated_at:recent},{id:"two",title:"Private assignment",assignee:"other@example.com",due_date:"2020-01-01",status:"To do",assigned_at:old,updated_at:old}]};
+const taskEvents=buildNotifications(taskData,["Tasks"],false);
+assert.ok(taskEvents.some(e=>e.id.startsWith("task-assigned:one")));
+assert.ok(taskEvents.some(e=>e.id.startsWith("task-update:one")));
+assert.ok(taskEvents.some(e=>e.id.startsWith("task-overdue:one")));
+assert.ok(taskEvents.every(e=>!e.detail.includes("Private assignment")));
+assert.ok(buildNotifications(taskData,["Tasks"],true).some(e=>e.detail.includes("Private assignment")));
+console.log("Task notification privacy tests passed.");
+
+const submitted={...taskData,tasks:[{...taskData.tasks[0],status:"Under review"}]};
+assert.ok(buildNotifications(submitted,["Tasks"],true).some(e=>e.title==="Task awaiting your review"));
+assert.ok(buildNotifications(submitted,["Tasks"],false).some(e=>e.title==="Task submitted for review"));
+const returned={...taskData,tasks:[{...taskData.tasks[0],status:"In progress",reviewed_at:recent,review_note:"Check labels"}]};
+assert.ok(buildNotifications(returned,["Tasks"],false).some(e=>e.title==="Task returned for revision"&&e.detail.includes("Check labels")));
+const approved={...returned,tasks:[{...returned.tasks[0],status:"Completed"}]};
+assert.ok(buildNotifications(approved,["Tasks"],false).some(e=>e.title==="Task approved"));
+console.log("Task review notifications passed.");
+
+const accountRequests={passwordRequests:[{email:"staff@example.com",status:"Pending",requested_at:recent}],accessRequests:[{email:"new@example.com",requested_at:recent}],members:[]};
+assert.equal(buildNotifications(accountRequests,["Settings"],true).filter(e=>e.module==="Settings").length,2);
+assert.equal(buildNotifications(accountRequests,["Settings"],false).length,0);
+assert.equal(buildNotifications({...accountRequests,members:[{email:"new@example.com"}]},["Settings"],true).filter(e=>e.module==="Settings").length,1);
+console.log("Account request notification privacy passed.");

@@ -1,13 +1,22 @@
 import type { User } from "firebase/auth";
-import { collection, doc, getDoc, getDocs, runTransaction, writeBatch } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
 import { firestore } from "../app/firebase-client";
 import { amount, can, choice, money, qty, required, str } from "./permissions";
 import { getMember } from "./state";
+import { shippingPin } from "./customer-location";
+import { loginEmail } from "./username";
 
 type Row = Record<string, any>;
 const ref = (table: string, id: string) => doc(firestore, table, id);
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
+function paymentTimestamp(dateValue:unknown,timeValue:unknown) {
+  const paymentDate=required(dateValue,"Payment date",10),paymentTime=required(timeValue,"Payment time",5);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)||!/^\d{2}:\d{2}$/.test(paymentTime))throw Error("Enter a valid payment date and time.");
+  const paidAt=new Date(paymentDate+"T"+paymentTime+":00+08:00");
+  if(!Number.isFinite(paidAt.getTime())||paidAt.getTime()>Date.now()+60000||new Date(paidAt.getTime()+28800000).toISOString().slice(0,16)!==paymentDate+"T"+paymentTime)throw Error("Enter a valid payment date and time, not in the future.");
+  return paidAt.toISOString();
+}
 const audit = (actor: string, action: string, target: string, detail = "") => ({id: id(), actor, action, target, detail, created_at: now()});
 const orderSummary = (o: Row) => ({id:o.id,ref:o.ref,customer_id:o.customer_id,channel:o.channel,payment_mode:o.payment_mode,status:o.status,shipping_fee:o.shipping_fee,discount:o.discount,total:o.total,verified_total:o.verified_total,tracking:o.tracking,courier:o.courier,shipped_at:o.shipped_at,delivered_at:o.delivered_at,created_at:o.created_at});
 const item = async (table: string, key: string) => {
@@ -23,12 +32,12 @@ const needs = (ok: boolean) => { if (!ok) throw Error("You do not have permissio
 export async function act(user: User, action: string, body: Row): Promise<{ok: true; ref?: string}> {
   const m = await getMember(user), actor = m.email, t = now(), key = id();
   needs(m.role !== "Client Viewer");
-  const owner = m.role === "Owner";
+  const owner = m.role === "Owner" || m.role === "Super Admin";
   const scoped: Record<string,string> = {
-    product:"owner",stock:"inventory",customer:"customers",restrict:"customers",order:"orders",orderStatus:"orders",packed:"orders-read",
+    product:"owner",stock:"inventory",customer:"customers",customerPin:"customers",restrict:"customers",order:"orders",orderStatus:"orders",reservation:"orders",reservationStatus:"orders",packed:"orders-read",
     payment:"payments",verifyPayment:"payments",codUpdate:"cod",remittance:"cod",bulkRemittance:"cod",expense:"expenses",
-    member:"owner",attendance:"attendance",attendanceCorrection:"owner",payroll:"payroll",releasePayroll:"payroll",
-    return:"returns",approveReturn:"owner",concern:"concerns",concernStatus:"concerns",invoiceTemplate:"owner",seedDemo:"owner",clearDemo:"owner",
+    task:"owner",taskProgress:"tasks",taskReview:"owner",member:"owner",attendance:"attendance",attendanceCorrection:"owner",payroll:"payroll",releasePayroll:"payroll",
+    return:"returns",approveReturn:"owner",concern:"concerns",concernStatus:"concerns",invoiceTemplate:"owner",
   };
   needs(Boolean(scoped[action]) && (scoped[action] === "owner" ? owner : action === "attendance" || can(m,scoped[action])));
   const batch = writeBatch(firestore);
@@ -55,13 +64,70 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
       }); return {ok:true};
     }
     case "customer": {
-      const c={id:key,name:required(body.name,"Customer name"),facebook:str(body.facebook),phone:required(body.phone,"Contact number",40),address:required(body.address,"Shipping address",500),restricted:0,notes:str(body.notes,1000),created_at:t};
+      const c={id:key,name:required(body.name,"Customer name"),facebook:str(body.facebook),phone:required(body.phone,"Contact number",40),address:required(body.address,"Shipping address",500),restricted:0,notes:str(body.notes,1000),shipping_pin:shippingPin(body.pin),created_at:t};
       batch.set(ref("customers",key),c);batch.set(ref("customer_names",key),{id:key,name:c.name,restricted:0,created_at:t});addAudit(batch,actor,"customer.created",key);break;
+    }
+    case "customerPin": {
+      const customerId=required(body.customerId,"Customer");
+      batch.update(ref("customers",customerId),{shipping_pin:shippingPin(body.pin)});
+      addAudit(batch,actor,"customer.pin.updated",customerId);break;
     }
     case "restrict": {
       needs(owner);
       const customerId=required(body.customerId,"Customer");
       batch.update(ref("customers",customerId),{restricted:body.restricted?1:0});batch.update(ref("customer_names",customerId),{restricted:body.restricted?1:0});addAudit(batch,actor,"customer.restriction",customerId);break;
+    }
+    case "reservation": {
+      const customer=await item("customers",String(body.customerId));
+      if(!customer?.phone||!customer.address)throw Error("Choose a customer with a complete address and contact number.");
+      if(customer.restricted&&!owner)throw Error("Restricted customer. Owner review required.");
+      const lines=Array.isArray(body.lines)?body.lines as Row[]:[];
+      if(!lines.length||lines.length>20)throw Error("Add between 1 and 20 products.");
+      const seen=new Set<string>();
+      const prepared=await Promise.all(lines.map(async line=>{
+        const pid=required(line.productId,"Product"),quantity=qty(line.quantity);
+        if(!quantity||seen.has(pid))throw Error("Choose each product once and enter a quantity.");
+        seen.add(pid);
+        const p=await item("products",pid);if(!p)throw Error("Product no longer exists.");
+        return {product_id:pid,quantity,name:p.name,code:p.code,price:line.freebie?0:p.price,freebie:line.freebie?1:0,note:str(line.note,500)};
+      }));
+      const until=required(body.reservedUntil,"Reservation date",10);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(until)||Number.isNaN(Date.parse(until))||until<new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()))throw Error("Choose today or a future reservation date.");
+      const shipping=amount(body.shippingFee,true),discount=amount(body.discount,true);
+      const total=money(prepared.reduce((s,p)=>s+p.price*p.quantity,0)+shipping-discount);
+      if(total<0)throw Error("Discount exceeds the total.");
+      const mode=choice(body.paymentMode,["GCash","Bank transfer","Cash","COD"],"payment mode");
+      const channel=choice(body.channel,["Live selling","Direct PM"],"sales channel");
+      const reservationRef=`RES-${t.slice(0,10).replaceAll("-","")}-${key.slice(0,8).toUpperCase()}`;
+      await runTransaction(firestore,async tx=>{
+        const snaps=await Promise.all(prepared.map(p=>tx.get(ref("products",p.product_id))));
+        snaps.forEach((snap,i)=>{if(!snap.exists()||snap.data()!.stock<prepared[i].quantity)throw Error(`Not enough stock for ${prepared[i].code}.`)});
+        const record={id:key,ref:reservationRef,customer_id:customer.id,channel,payment_mode:mode,seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,lines:prepared,status:"Held",reserved_until:until,notes:str(body.notes,1000),order_id:null,created_at:t};
+        tx.set(ref("reservations",key),record);
+        prepared.forEach((p,i)=>{tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.product_id,quantity:-p.quantity,kind:"Reservation",reference:reservationRef,note:"Stock held",actor,created_at:t})});
+        const a=audit(actor,"reservation.created",reservationRef);tx.set(ref("audit",a.id),a);
+      });return {ok:true,ref:reservationRef};
+    }
+    case "reservationStatus": {
+      const reservationId=required(body.reservationId,"Reservation"),status=choice(body.status,["Confirmed","Cancelled"],"reservation action");
+      await runTransaction(firestore,async tx=>{
+        const snap=await tx.get(ref("reservations",reservationId));if(!snap.exists()||snap.data().status!=="Held")throw Error("Reservation is no longer held.");
+        const r=snap.data(),lines=r.lines as Row[];
+        if(status==="Cancelled"){
+          const products=await Promise.all(lines.map(line=>tx.get(ref("products",line.product_id))));
+          products.forEach((p,i)=>{if(!p.exists())throw Error(`Product ${lines[i].code} no longer exists.`)});
+          products.forEach((p,i)=>{tx.update(p.ref,{stock:p.data()!.stock+lines[i].quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:lines[i].quantity,kind:"Reservation cancelled",reference:r.ref,note:"Stock released",actor,created_at:t})});
+          tx.update(snap.ref,{status:"Cancelled"});
+        }else{
+          const orderId=id(),orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${orderId.slice(0,8).toUpperCase()}`;
+          const order={id:orderId,ref:orderRef,customer_id:r.customer_id,channel:r.channel,payment_mode:r.payment_mode,status:"Confirmed",seller:r.seller,shipping_fee:r.shipping_fee,discount:r.discount,total:r.total,verified_total:0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:r.notes,created_at:t};
+          tx.set(ref("orders",orderId),order);tx.set(ref("order_summaries",orderId),orderSummary(order));
+          lines.forEach(line=>{const lineId=id();tx.set(ref("order_items",lineId),{id:lineId,order_id:orderId,product_id:line.product_id,name:line.name,code:line.code,quantity:line.quantity,price:line.price,freebie:line.freebie,note:line.note})});
+          if(r.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:r.total,remitted_total:0,due_at:null,remarks:""});
+          tx.update(snap.ref,{status:"Confirmed",order_id:orderId});
+        }
+        const a=audit(actor,status==="Cancelled"?"reservation.cancelled":"reservation.confirmed",r.ref);tx.set(ref("audit",a.id),a);
+      });return {ok:true};
     }
     case "order": {
       const customer=await item("customers",String(body.customerId));
@@ -74,12 +140,17 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
         const pid=required(line.productId,"Product"),quantity=qty(line.quantity);
         if(!quantity||seen.has(pid))throw Error("Choose each product once and enter a quantity.");seen.add(pid);
         const product=await item("products",pid);if(!product)throw Error("Product no longer exists.");
-        return {...(product as Row),quantity,freebie:Boolean(line.freebie)};
+        return {...(product as Row),quantity,freebie:Boolean(line.freebie),note:str(line.note,500)};
       }));
       const shipping=amount(body.shippingFee,true),discount=amount(body.discount,true);
       const total=money(prepared.reduce((s,p)=>s+(p.freebie?0:p.price*p.quantity),0)+shipping-discount);
       if(total<0)throw Error("Discount exceeds the order total.");
       const mode=choice(body.paymentMode,["GCash","Bank transfer","Cash","COD"],"payment mode");
+      const received=amount(body.initialAmount,true);
+      if(total>0&&received<=0)throw Error("Record a full or partial payment before creating this order.");
+      if(received>total)throw Error("Payment cannot exceed the order total.");
+      const receiptMethod=received>0?(mode==="COD"?choice(body.initialMethod,["GCash","Bank transfer","Cash"],"payment method"):mode):null;
+      const receiptDate=received>0?paymentTimestamp(body.paymentDate,body.paymentTime):t;
       const channel=choice(body.channel,["Live selling","Direct PM"],"sales channel");
       const orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${key.slice(0,8).toUpperCase()}`;
       await runTransaction(firestore,async tx=>{
@@ -90,10 +161,11 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
         for(let i=0;i<prepared.length;i++){
           const p=prepared[i],lineId=id(),moveId=id();
           tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.quantity});
-          tx.set(ref("order_items",lineId),{id:lineId,order_id:key,product_id:p.id,name:p.name,code:p.code,quantity:p.quantity,price:p.freebie?0:p.price,freebie:p.freebie?1:0});
+          tx.set(ref("order_items",lineId),{id:lineId,order_id:key,product_id:p.id,name:p.name,code:p.code,quantity:p.quantity,price:p.freebie?0:p.price,freebie:p.freebie?1:0,note:p.note});
           tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.id,quantity:-p.quantity,kind:"Order",reference:orderRef,note:"",actor,created_at:t});
         }
         if(mode==="COD")tx.set(ref("cod",key),{id:key,order_id:key,expected:total,remitted_total:0,due_at:null,remarks:""});
+        if(received>0){const paymentId=key+"-initial";tx.set(ref("payments",paymentId),{id:paymentId,order_id:key,amount:received,method:receiptMethod,status:"Pending",reference:str(body.initialReference,100),proof_key:null,verified_by:null,created_at:t,paid_at:receiptDate,is_down_payment:1});}
         const a=audit(actor,"order.created",orderRef);tx.set(ref("audit",a.id),a);
       });return {ok:true,ref:orderRef};
     }
@@ -121,7 +193,8 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
     }
     case "payment": {
       const o=await item("orders",String(body.orderId));if(!o||["Cancelled","RTS"].includes(o.status))throw Error("Choose an active order.");
-      batch.set(ref("payments",key),{id:key,order_id:o.id,amount:amount(body.amount),method:choice(body.method,["GCash","Bank transfer","Cash"],"method"),status:"Pending",reference:str(body.reference,100),proof_key:null,verified_by:null,created_at:t});addAudit(batch,actor,"payment.recorded",o.id);break;
+      const paidAt=paymentTimestamp(body.paymentDate,body.paymentTime);
+      batch.set(ref("payments",key),{id:key,order_id:o.id,amount:amount(body.amount),paid_at:paidAt,method:choice(body.method,["GCash","Bank transfer","Cash"],"method"),status:"Pending",reference:str(body.reference,100),proof_key:null,verified_by:null,created_at:t});addAudit(batch,actor,"payment.recorded",o.id);break;
     }
     case "verifyPayment": {
       await runTransaction(firestore,async tx=>{
@@ -129,11 +202,11 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
         const o=await tx.get(ref("orders",p.data().order_id));if(!o.exists())throw Error("Order not found.");
         const cod=o.data().payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
         const next=body.verified?"Verified":"Rejected",verified=o.data().verified_total+(next==="Verified"?p.data().amount:0);
-        if(verified>o.data().total+.001)throw Error("Verified payments exceed the order total.");
+        if(verified+(cod?.exists()?Number(cod.data()!.remitted_total||0):0)>o.data().total+.001)throw Error("Verified payments plus existing COD remittances exceed the order total.");
         tx.update(p.ref,{status:next,verified_by:actor});
         const status=next==="Verified"&&o.data().payment_mode!=="COD"&&o.data().status==="Confirmed"&&verified>=o.data().total?"Paid":o.data().status;
         tx.update(o.ref,{verified_total:verified,status});tx.update(ref("order_summaries",o.id),{verified_total:verified,status});
-        if(cod?.exists()&&next==="Verified")tx.update(cod.ref,{expected:Math.max(0,cod.data()!.expected-p.data().amount)});
+        if(cod?.exists()&&next==="Verified")tx.update(cod.ref,{expected:money(Math.max(0,o.data().total-verified))});
         const a=audit(actor,"payment.reviewed",p.id,next);tx.set(ref("audit",a.id),a);
       });return {ok:true};
     }
@@ -168,26 +241,97 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
       const kind=choice(body.kind,["expense","capital","owner withdrawal","payable"],"entry type");if(!owner&&kind!=="expense")throw Error("Only the owner may record this entry type.");
       batch.set(ref("expenses",key),{id:key,date:required(body.date,"Date",20),category:required(body.category,"Category",80),description:required(body.description,"Description",500),amount:amount(body.amount),kind,receipt_key:null,actor,created_at:t});addAudit(batch,actor,"finance.entry",key,kind);break;
     }
-    case "member": {
-      const email=required(body.email,"Email",200).toLowerCase();if(!email.includes("@")||email===actor)throw Error("Enter an employee email.");
-      const role=choice(body.role,["Admin","Live Seller","Warehouse","Accounting","Client Viewer"],"role");
-      const existing=await item("members",email);
-      const permissions=role==="Client Viewer"?[]:Array.isArray(body.permissions)?body.permissions.filter((x:unknown)=>["cod","payroll","expenses","reports","inventory","orders","payments","customers","returns","concerns"].includes(String(x))):[];
-      batch.set(ref("members",email),{id:email,email,name:required(body.name,"Name"),role,active:1,permissions:JSON.stringify(permissions),permission_scopes:permissions,salary_type:role==="Client Viewer"?"daily":choice(body.salaryType,["daily","monthly"],"salary basis"),salary_rate:role==="Client Viewer"?0:amount(body.salaryRate,true),created_at:existing?.created_at||t});addAudit(batch,actor,"member.saved",email,role);break;
+    case "task": {
+      const taskId=body.taskId?required(body.taskId,"Task",100):key;
+      const assignee=required(body.assignee,"Employee",200).toLowerCase();
+      const title=required(body.title,"Task title",150),description=str(body.description,2000);
+      const dueDate=required(body.dueDate,"Deadline",10);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)||!Number.isFinite(Date.parse(dueDate))||new Date(dueDate+"T00:00:00Z").toISOString().slice(0,10)!==dueDate)throw Error("Enter a valid deadline.");
+      const priority=choice(body.priority,["Low","Normal","High","Urgent"],"priority");
+      const status=choice(body.status||"To do",["To do","In progress","Under review","Completed","Cancelled"],"status");
+      await runTransaction(firestore,async tx=>{
+        const target=ref("tasks",taskId),existing=body.taskId?await tx.get(target):null;
+        const person=await tx.get(ref("members",assignee));
+        if(!person.exists()||person.data().active!==1||person.data().role==="Client Viewer")throw Error("Choose an active employee.");
+        if(existing&&!existing.exists())throw Error("Task not found.");
+        if(!existing){
+          tx.set(target,{id:taskId,title,description,assignee,priority,due_date:dueDate,status:"To do",progress_note:"",review_note:"",reviewed_by:null,reviewed_at:null,created_by:actor,updated_by:actor,created_at:serverTimestamp(),assigned_at:serverTimestamp(),updated_at:serverTimestamp()});
+        }else{
+          const old=existing.data()!,changed=old.assignee!==assignee;
+          if(!changed&&status!==old.status&&status!=="Cancelled")throw Error("Use the task review or progress action to change status.");
+          tx.update(target,{title,description,assignee,priority,due_date:dueDate,status:changed?"To do":status,progress_note:changed?"":old.progress_note,assigned_at:changed?serverTimestamp():old.assigned_at,...(changed?{review_note:"",reviewed_by:null,reviewed_at:null}:{}),updated_by:actor,updated_at:serverTimestamp()});
+        }
+        const event=audit(actor,existing?"task.updated":"task.created",taskId,title);tx.set(ref("audit",event.id),event);
+      });return {ok:true};
     }
-    case "attendance": case "attendanceCorrection": {
-      const memberId=action==="attendance"?m.id:required(body.memberId,"Employee"),date=required(body.date,"Date",20),recordId=`${memberId}_${date}`;
-      const existing=await item("attendance",recordId);if(existing&&action==="attendance")throw Error("Attendance already recorded. Ask the owner to correct it.");
-      const fields={id:recordId,member_id:memberId,date,status:choice(body.status,["Present","Absent","Late","Leave","Rest day"],"attendance status"),time_in:str(body.timeIn,8)||null,time_out:str(body.timeOut,8)||null,note:str(body.note,500)||null,corrected:action==="attendanceCorrection"?1:0,approved_by:action==="attendanceCorrection"?actor:null,created_at:existing?.created_at||t};
-      batch.set(ref("attendance",recordId),fields);addAudit(batch,actor,action,memberId,date);break;
+    case "taskProgress": {
+      const taskId=required(body.taskId,"Task",100),status=choice(body.status,["To do","In progress","Under review"],"status");
+      const progress_note=str(body.progressNote,1000);
+      await runTransaction(firestore,async tx=>{
+        const target=ref("tasks",taskId),existing=await tx.get(target);
+        if(!existing.exists())throw Error("Task not found.");
+        const old=existing.data();
+        if(old.assignee!==actor||!["To do","In progress"].includes(old.status))throw Error("Only your own open tasks can be updated. Submitted work must be reviewed first.");
+        if(old.status===status&&old.progress_note===progress_note)throw Error("No changes to save.");
+        tx.update(target,{status,progress_note,updated_by:actor,updated_at:serverTimestamp()});
+        const event=audit(actor,"task.progress",taskId,status);tx.set(ref("audit",event.id),event);
+      });return {ok:true};
+    }
+    case "taskReview": {
+      const taskId=required(body.taskId,"Task",100),decision=choice(body.decision,["Approve","Return for revision"],"review decision");
+      const review_note=decision==="Approve"?str(body.reviewNote,1000):required(body.reviewNote,"Revision feedback",1000);
+      await runTransaction(firestore,async tx=>{
+        const target=ref("tasks",taskId),existing=await tx.get(target);
+        if(!existing.exists()||existing.data().status!=="Under review")throw Error("Only tasks submitted for review can be approved or returned.");
+        const status=decision==="Approve"?"Completed":"In progress";
+        tx.update(target,{status,review_note,reviewed_by:actor,reviewed_at:serverTimestamp(),updated_by:actor,updated_at:serverTimestamp()});
+        const event=audit(actor,decision==="Approve"?"task.approved":"task.returned",taskId,review_note);tx.set(ref("audit",event.id),event);
+      });return {ok:true};
+    }
+    case "member": {
+      const email=loginEmail(required(body.email,"Username or email",200));if(email==="eggsy9tv@gmail.com")throw Error("The original owner cannot be reassigned.");
+      const role=choice(body.role,["Super Admin","Admin","Live Seller","Warehouse","Accounting","Client Viewer"],"role");
+      const existing=await item("members",email);if(email===actor&&(!existing||role!==existing.role))throw Error("Your own role must remain unchanged.");
+      const permissions=role==="Client Viewer"?[]:Array.isArray(body.permissions)?body.permissions.filter((x:unknown)=>["cod","payroll","expenses","reports","inventory","orders","payments","customers","returns","concerns","attendance"].includes(String(x))):[];
+      const active=existing?(body.active===false?0:body.active===true?1:existing.active):1;
+      if(email===actor&&active!==existing!.active)throw Error("You cannot change your own account status.");
+      batch.set(ref("members",email),{id:email,email,name:required(body.name,"Name"),role,active,permissions:email===actor?existing!.permissions:JSON.stringify(permissions),permission_scopes:email===actor?existing!.permission_scopes:permissions,salary_type:role==="Client Viewer"?"daily":choice(body.salaryType,["daily","monthly"],"salary basis"),salary_rate:role==="Client Viewer"?0:amount(body.salaryRate,true),created_at:existing?.created_at||t});addAudit(batch,actor,"member.saved",email,role);break;
+    }
+    case "attendance": {
+      needs(can(m,"attendance"));
+      const date=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+      const recordId=m.id+"_"+date,punch=choice(body.punch,["in","lunch_out","lunch_in","out"],"attendance action");
+      await runTransaction(firestore,async tx=>{
+        const target=ref("attendance",recordId),existing=await tx.get(target);
+        if(punch==="in"){
+          if(existing.exists())throw Error("Attendance is already recorded for today.");
+          tx.set(target,{id:recordId,member_id:m.id,date,status:"Present",time_in:null,time_out:null,note:null,corrected:0,approved_by:null,created_at:t,time_in_at:serverTimestamp(),time_out_at:null});
+        }else{
+          if(!existing.exists()||!existing.data().time_in_at||existing.data().time_out_at||existing.data().corrected)throw Error("An open automatic time-in record is required.");
+          const current=existing.data();
+          if(punch==="lunch_out"&&(current.lunch_out_at||current.lunch_in_at))throw Error("Lunch break is already recorded.");
+          if(punch==="lunch_in"&&(!current.lunch_out_at||current.lunch_in_at))throw Error("Record Lunch Out first; return can only be recorded once.");
+          if(punch==="out"&&current.lunch_out_at&&!current.lunch_in_at)throw Error("Record Lunch In before Time Out.");
+          tx.update(target,{[punch==="lunch_out"?"lunch_out_at":punch==="lunch_in"?"lunch_in_at":"time_out_at"]:serverTimestamp()});
+        }
+        const event=audit(actor,"attendance."+(punch==="in"?"time_in":punch==="out"?"time_out":punch),recordId);tx.set(ref("audit",event.id),event);
+      });return {ok:true};
+    }
+    case "attendanceCorrection": {
+      const memberId=required(body.memberId,"Employee"),date=required(body.date,"Date",20),recordId=memberId+"_"+date;
+      const existing=await item("attendance",recordId);
+      const fields={id:recordId,member_id:memberId,date,status:choice(body.status,["Present","Absent","Late","Leave","Rest day"],"attendance status"),time_in:str(body.timeIn,8)||null,time_out:str(body.timeOut,8)||null,note:required(body.note,"Correction reason",500),corrected:1,approved_by:actor,created_at:existing?.created_at||t};
+      batch.set(ref("attendance",recordId),fields,{merge:true});addAudit(batch,actor,"attendanceCorrection",memberId,date);break;
     }
     case "payroll": {
       const person=await item("members",String(body.memberId));if(!person)throw Error("Employee not found.");
       const start=required(body.periodStart,"Start date",20),end=required(body.periodEnd,"End date",20);if(start>end)throw Error("Check the payroll period.");
       const days=(await entries("attendance")).filter(a=>a.member_id===person.id&&a.date>=start&&a.date<=end&&["Present","Late"].includes(a.status)).length;
-      const base=person.salary_type==="daily"?money(person.salary_rate*days):money(person.salary_rate),bonus=amount(body.bonus,true),incentive=amount(body.incentive,true),advance=amount(body.advance,true),deduction=amount(body.deduction,true),net=money(base+bonus+incentive-advance-deduction);
+      const base=person.salary_type==="daily"?money(person.salary_rate*days):money(person.salary_rate),bonus=amount(body.bonus,true),incentive=amount(body.incentive,true),advance=amount(body.advance,true),deduction=amount(body.deduction,true);
+      const otherAmount=amount(body.otherAmount,true),otherKind=otherAmount?choice(body.otherKind,["Addition","Deduction"],"other adjustment"):"None",otherNote=otherAmount?required(body.otherNote,"Other adjustment notes",500):"";
+      const net=money(base+bonus+incentive-advance-deduction+(otherKind==="Addition"?otherAmount:otherKind==="Deduction"?-otherAmount:0));
       if(net<0)throw Error("Deductions exceed pay.");
-      batch.set(ref("payroll",key),{id:key,member_id:person.id,period_start:start,period_end:end,base,bonus,incentive,advance,deduction,net,released_at:null,created_at:t});addAudit(batch,actor,"payroll.created",key);break;
+      batch.set(ref("payroll",key),{id:key,member_id:person.id,period_start:start,period_end:end,base,bonus,incentive,advance,deduction,net,other_amount:otherAmount,other_kind:otherKind,other_note:otherNote,released_at:null,created_at:t});addAudit(batch,actor,"payroll.created",key);break;
     }
     case "releasePayroll": {
       const p=await item("payroll",String(body.payrollId));if(!p||p.released_at)throw Error("Payroll already released or missing.");

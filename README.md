@@ -15,11 +15,24 @@ signed into the owner's Firebase account. Firebase hosts the web app and
 database; no computer needs to stay on.
 
 The first owner is the verified Firebase Auth account `eggsy9tv@gmail.com`.
-Add employees under **Team & Access** using their exact sign-in email. A new
-sign-up needs email verification and the owner's assigned role before it gains
-workspace access. A Client Viewer sees limited operational details without
+Employees can register a username and password without Gmail, then the owner
+assigns that username in **Team & Access**. Existing email accounts still work
+and require email verification. Registration never grants business access.
+Username accounts use a reserved, non-deliverable Auth address internally, so
+Firebase email password-reset links cannot reach them. If a username password
+is lost, the employee registers a new username; the owner deactivates the old
+account and assigns the new one. A Client Viewer sees limited operational details without
 contact information, capital, or payroll. The owner can insert and clear a
 clearly labeled sample dataset in Settings.
+
+**Reservations** hold available boxes until staff confirm them as orders or
+cancel and release stock. Past-due holds remain visible for manual review.
+They are excluded from sales until confirmed. Payment is recorded in Payments
+after conversion.
+
+`andreaalexiscalope@gmail.com` is assigned **Super Admin**. Super Admin has the
+same business module and approval access as Owner, including capital, profit,
+payroll, and team permissions. The original Owner account stays separate.
 
 ## Accounting and plan limits
 

@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import ts from "typescript";
+import {readFileSync} from "node:fs";
+const source=ts.transpileModule(readFileSync("src/customer-location.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {shippingPin,parseShippingPin,googlePinUrl}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const pin={lat:13.817123,lng:121.133456};
+assert.deepEqual(parseShippingPin("13.817123, 121.133456"),pin);
+assert.deepEqual(parseShippingPin("https://www.google.com/maps/search/?api=1&query=13.817123%2C121.133456"),pin);
+assert.deepEqual(parseShippingPin("https://www.openstreetmap.org/?mlat=13.817123&mlon=121.133456"),pin);
+assert.equal(parseShippingPin("https://maps.app.goo.gl/example"),null);
+assert.equal(parseShippingPin("91,121"),null);
+assert.equal(parseShippingPin("https://example.com/?q=13,121"),null);
+assert.throws(()=>shippingPin({lat:13,lng:181}));
+assert.equal(shippingPin(undefined),null);
+assert.deepEqual(shippingPin({lat:0,lng:0}),{lat:0,lng:0});
+assert.ok(googlePinUrl(pin).includes("13.817123%2C121.133456"));
+console.log("Customer pin parsing, coordinate validation, legacy handling and links passed.");

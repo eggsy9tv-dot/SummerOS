@@ -1,0 +1,14 @@
+[
+    {
+        "target":  {
+                       "sha256_cert_fingerprints":  [
+                                                        "6D:3C:3B:93:C2:4E:84:80:E1:82:7F:23:6B:5B:6E:1C:A4:D5:13:94:61:79:33:73:2C:91:DA:16:FD:25:4C:5F"
+                                                    ],
+                       "namespace":  "android_app",
+                       "package_name":  "com.summerpreloved.summeros"
+                   },
+        "relation":  [
+                         "delegate_permission/common.handle_all_urls"
+                     ]
+    }
+]

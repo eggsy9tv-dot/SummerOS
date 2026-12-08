@@ -1,0 +1,3 @@
+self.addEventListener("install",()=>self.skipWaiting());
+self.addEventListener("activate",event=>event.waitUntil(self.clients.claim()));
+self.addEventListener("fetch",event=>{if(event.request.mode!=="navigate"||new URL(event.request.url).origin!==self.location.origin)return;event.respondWith(fetch(event.request).catch(()=>new Response("<!doctype html><meta name=viewport content=width=device-width,initial-scale=1><title>SummerOS offline</title><main style=font-family:system-ui;padding:32px;color:#42244f><h1>SummerOS</h1><p>Connect to the internet to securely open your business workspace.</p><button onclick=location.reload()>Try again</button></main>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}})));});

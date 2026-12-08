@@ -14,8 +14,10 @@ owner's Firebase CLI account. `firebase-dist` is the generated hosting output.
 Do not deploy the older Next/Vinext Cloudflare worker from this branch.
 
 The owner email is permitted to bootstrap without a `members` document, but
-its Firebase Auth email must be verified. Employees must be added by the owner
-using exactly the email on their verified Firebase Auth account. Firebase Auth
+its Firebase Auth email must be verified. A verified, active Super Admin member
+has full business access while the original Owner account remains separate.
+Employees may register a username/password without an email address, then the
+owner assigns that username, or continue using a verified email account. Firebase Auth
 accounts can be registered from the sign-in screen; registering alone grants no
 business access. Each role's Firestore access is enforced by `firestore.rules`,
 including a Client Viewer role with sanitized order and customer snapshots.

@@ -1,14 +1,22 @@
 export type Member = { id: string; email: string; name: string; role: string; active: number; permissions: string; salary_type: string; salary_rate: number };
 export const ownerEmail = "eggsy9tv@gmail.com";
 const base: Record<string, string[]> = {
-  Admin: ["dashboard", "orders", "customers", "payments", "cod", "returns", "concerns", "reports"],
-  "Live Seller": ["dashboard", "inventory-read", "orders", "reports"],
-  Warehouse: ["dashboard", "inventory", "orders-read", "returns-read"],
-  Accounting: ["dashboard", "payments", "cod", "expenses", "reports", "returns-read"],
-  "Client Viewer": ["dashboard", "orders-read", "inventory-read", "customers-read", "payments-read", "cod-read", "returns-read", "reports-read"],
+  Admin: ["orders", "customers", "payments", "cod", "returns", "concerns", "reports"],
+  "Live Seller": ["inventory-read", "orders", "reports"],
+  Warehouse: ["inventory", "orders-read", "returns-read"],
+  Accounting: ["payments", "cod", "expenses", "reports", "returns-read"],
+  "Client Viewer": ["orders-read", "inventory-read", "customers-read", "payments-read", "cod-read", "returns-read", "reports-read"],
 };
+export const canViewDashboard=(role:unknown)=>role==="Owner"||role==="Super Admin";
+export function resolveWorkspaceView(requested:string,permitted:readonly string[],role:unknown):string {
+ const safe=permitted.filter(label=>label!=="Dashboard"||canViewDashboard(role));
+ return safe.includes(requested)?requested:safe[0]||"";
+}
 export function can(m: Member, scope: string) {
-  if (m.role === "Owner") return true;
+  if(scope==="dashboard")return canViewDashboard(m.role);
+  if (m.role === "Owner" || m.role === "Super Admin") return true;
+  if(scope==="tasks")return m.role!=="Client Viewer"&&(m.role in base);
+  if(scope==="attendance")return m.role!=="Client Viewer"&&(m.role in base);
   const extra = JSON.parse(m.permissions || "[]") as string[];
   return (base[m.role] || []).includes(scope) || extra.includes(scope);
 }

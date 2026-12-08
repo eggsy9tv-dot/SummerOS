@@ -4,3 +4,5 @@ import Workspace from "../app/workspace";
 import "../app/globals.css";
 
 createRoot(document.getElementById("root")!).render(<React.StrictMode><Workspace/></React.StrictMode>);
+
+if("serviceWorker" in navigator && import.meta.env.PROD) window.addEventListener("load",()=>{void navigator.serviceWorker.register("/sw.js").catch(console.warn)});

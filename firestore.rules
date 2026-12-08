@@ -6,15 +6,19 @@ service cloud.firestore {
     // product_costs. customer_names contains only names for review accounts.
     // members/{email} contains employee identity, role, salary and permissions.
     // Other collections mirror the field names validated below.
-    function signed() { return request.auth != null && request.auth.token.email_verified == true && request.auth.token.email is string; }
+    function signed() { return request.auth != null && request.auth.token.email is string && (request.auth.token.email_verified == true || request.auth.token.email.matches('^[a-z][a-z0-9._-]{2,29}@users\\.summeros\\.invalid$')); }
     function email() { return request.auth.token.email; }
-    function owner() { return signed() && email() == 'eggsy9tv@gmail.com'; }
     function memberPath() { return /databases/$(database)/documents/members/$(email()); }
-    function staff() { return signed() && (owner() || (exists(memberPath()) && get(memberPath()).data.active == 1)); }
-    function role() { return get(memberPath()).data.role; }
-    function hasRole(roles) { return staff() && (owner() || role() in roles); }
-    function extra(scope) { return staff() && !owner() && scope in get(memberPath()).data.permission_scopes; }
-    function can(scope, roles) { return hasRole(roles) || extra(scope); }
+    function member() { return get(memberPath()).data; }
+    function activeMember(m) { return m.active == 1; }
+    function owner() { return signed() && (email() == 'eggsy9tv@gmail.com' || privileged(member())); }
+    function privileged(m) { return activeMember(m) && m.role == 'Super Admin'; }
+    function staff() { return signed() && (email() == 'eggsy9tv@gmail.com' || activeMember(member())); }
+    function role() { return member().role; }
+    function memberRole(m, roles) { return activeMember(m) && (m.role == 'Super Admin' || m.role in roles); }
+    function hasRole(roles) { return signed() && (email() == 'eggsy9tv@gmail.com' || memberRole(member(), roles)); }
+    function memberCan(m, scope, roles) { return activeMember(m) && (m.role == 'Super Admin' || m.role in roles || scope in m.permission_scopes); }
+    function can(scope, roles) { return signed() && (email() == 'eggsy9tv@gmail.com' || memberCan(member(), scope, roles)); }
     function text(v,max) { return v is string && v.size() <= max; }
     function filled(v,max) { return text(v,max) && v.size() > 0; }
     function optionalText(v,max) { return v == null || text(v,max); }
@@ -29,8 +33,11 @@ service cloud.firestore {
         && count(d.low_at) && d.is_freebie in [0,1] && filled(d.created_at,40);
     }
     function validCost(d) { return core(d,['id','capital','created_at']) && filled(d.id,100) && number(d.capital) && filled(d.created_at,40); }
+    function validShippingPin(p) {
+      return p == null || (p is map && core(p,['lat','lng']) && p.lat is number && p.lng is number && p.lat >= -90 && p.lat <= 90 && p.lng >= -180 && p.lng <= 180);
+    }
     function validCustomer(d) {
-      return core(d,['id','name','facebook','phone','address','restricted','notes','created_at'])
+      return d.keys().hasAll(['id','name','facebook','phone','address','restricted','notes','created_at']) && d.keys().hasOnly(['id','name','facebook','phone','address','restricted','notes','created_at','shipping_pin']) && validShippingPin(d.get('shipping_pin',null))
         && filled(d.id,100) && filled(d.name,250) && text(d.facebook,250) && filled(d.phone,40)
         && filled(d.address,500) && d.restricted in [0,1] && text(d.notes,1000) && filled(d.created_at,40);
     }
@@ -48,10 +55,10 @@ service cloud.firestore {
         && (d.status != 'Shipped' || filled(d.tracking,100));
     }
     function validItem(d) {
-      return core(d,['id','order_id','product_id','name','code','quantity','price','freebie'])
+      return d.keys().hasAll(['id','order_id','product_id','name','code','quantity','price','freebie']) && d.keys().hasOnly(['id','order_id','product_id','name','code','quantity','price','freebie','note'])
         && filled(d.id,100) && filled(d.order_id,100) && filled(d.product_id,100)
         && filled(d.name,250) && filled(d.code,40) && count(d.quantity) && d.quantity > 0
-        && number(d.price) && d.freebie in [0,1];
+        && number(d.price) && d.freebie in [0,1] && text(d.get('note',''),500);
     }
     function validOrderSummary(d) {
       return core(d,['id','ref','customer_id','channel','payment_mode','status','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','created_at'])
@@ -62,6 +69,16 @@ service cloud.firestore {
         && d.verified_total <= d.total && text(d.tracking,100) && text(d.courier,100)
         && optionalText(d.shipped_at,40) && optionalText(d.delivered_at,40) && filled(d.created_at,40);
     }
+    function validReservation(d) {
+      return core(d,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','lines','status','reserved_until','notes','order_id','created_at'])
+        && filled(d.id,100) && filled(d.ref,100) && filled(d.customer_id,100)
+        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD']
+        && filled(d.seller,200) && number(d.shipping_fee) && number(d.discount) && number(d.total)
+        && d.lines is list && d.lines.size() > 0 && d.lines.size() <= 20
+        && d.status in ['Held','Confirmed','Cancelled']
+        && d.reserved_until is string && d.reserved_until.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && text(d.notes,1000) && optionalText(d.order_id,100) && filled(d.created_at,40);
+    }
     function validMove(d) {
       return core(d,['id','product_id','quantity','kind','reference','note','actor','created_at'])
         && filled(d.id,100) && filled(d.product_id,100) && d.quantity is int
@@ -69,7 +86,7 @@ service cloud.firestore {
         && text(d.reference,100) && text(d.note,500) && d.actor == email() && filled(d.created_at,40);
     }
     function validPayment(d) {
-      return core(d,['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at'])
+      return d.keys().hasAll(['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at']) && d.keys().hasOnly(['id','order_id','amount','method','status','reference','proof_key','verified_by','created_at','is_down_payment','paid_at']) && d.get('is_down_payment',0) in [0,1] && text(d.get('paid_at',''),40)
         && filled(d.id,100) && filled(d.order_id,100) && number(d.amount) && d.amount > 0
         && d.method in ['GCash','Bank transfer','Cash'] && d.status in ['Pending','Verified','Rejected']
         && text(d.reference,100) && optionalText(d.proof_key,200) && optionalText(d.verified_by,200)
@@ -78,9 +95,9 @@ service cloud.firestore {
     function validCod(d) { return core(d,['id','order_id','expected','remitted_total','due_at','remarks']) && filled(d.id,100) && filled(d.order_id,100) && number(d.expected) && number(d.remitted_total) && d.remitted_total <= d.expected && optionalText(d.due_at,40) && text(d.remarks,1000); }
     function validRemittance(d) { return core(d,['id','cod_id','amount','deduction','reference','proof_key','date','actor','created_at']) && filled(d.id,100) && filled(d.cod_id,100) && number(d.amount) && number(d.deduction) && d.amount + d.deduction > 0 && text(d.reference,100) && optionalText(d.proof_key,200) && filled(d.date,20) && d.actor == email() && filled(d.created_at,40); }
     function validExpense(d) { return core(d,['id','date','category','description','amount','kind','receipt_key','actor','created_at']) && filled(d.id,100) && filled(d.date,20) && filled(d.category,80) && filled(d.description,500) && number(d.amount) && d.amount > 0 && d.kind in ['expense','capital','owner withdrawal','payable'] && optionalText(d.receipt_key,200) && d.actor == email() && filled(d.created_at,40); }
-    function validMember(d) { return core(d,['id','email','name','role','active','permissions','permission_scopes','salary_type','salary_rate','created_at']) && filled(d.id,200) && d.id == d.email && filled(d.email,200) && filled(d.name,250) && d.role in ['Admin','Live Seller','Warehouse','Accounting','Client Viewer'] && d.active in [0,1] && text(d.permissions,1000) && d.permission_scopes is list && d.permission_scopes.size() <= 10 && d.permission_scopes.hasOnly(['cod','payroll','expenses','reports','inventory','orders','payments','customers','returns','concerns']) && d.salary_type in ['daily','monthly'] && number(d.salary_rate) && filled(d.created_at,40); }
-    function validAttendance(d) { return core(d,['id','member_id','date','status','time_in','time_out','note','corrected','approved_by','created_at']) && filled(d.id,250) && filled(d.member_id,200) && filled(d.date,20) && d.status in ['Present','Absent','Late','Leave','Rest day'] && optionalText(d.time_in,8) && optionalText(d.time_out,8) && optionalText(d.note,500) && d.corrected in [0,1] && optionalText(d.approved_by,200) && filled(d.created_at,40); }
-    function validPayroll(d) { return core(d,['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','released_at','created_at']) && filled(d.id,100) && filled(d.member_id,200) && filled(d.period_start,20) && filled(d.period_end,20) && number(d.base) && number(d.bonus) && number(d.incentive) && number(d.advance) && number(d.deduction) && number(d.net) && optionalText(d.released_at,40) && filled(d.created_at,40); }
+    function validMember(d) { return core(d,['id','email','name','role','active','permissions','permission_scopes','salary_type','salary_rate','created_at']) && filled(d.id,200) && d.id == d.email && filled(d.email,200) && filled(d.name,250) && d.role in ['Super Admin','Admin','Live Seller','Warehouse','Accounting','Client Viewer'] && d.active in [0,1] && text(d.permissions,1000) && d.permission_scopes is list && d.permission_scopes.size() <= 11 && d.permission_scopes.hasOnly(['cod','payroll','expenses','reports','inventory','orders','payments','customers','returns','concerns','attendance']) && d.salary_type in ['daily','monthly'] && number(d.salary_rate) && filled(d.created_at,40); }
+    function validAttendance(d) { return d.keys().hasAll(['id','member_id','date','status','time_in','time_out','note','corrected','approved_by','created_at']) && d.keys().hasOnly(['id','member_id','date','status','time_in','time_out','note','corrected','approved_by','created_at','time_in_at','time_out_at','lunch_out_at','lunch_in_at']) && filled(d.id,250) && filled(d.member_id,200) && filled(d.date,20) && d.status in ['Present','Absent','Late','Leave','Rest day'] && optionalText(d.time_in,8) && optionalText(d.time_out,8) && optionalText(d.note,500) && d.corrected in [0,1] && optionalText(d.approved_by,200) && filled(d.created_at,40); }
+    function validPayroll(d) { return d.keys().hasAll(['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','released_at','created_at']) && d.keys().hasOnly(['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','released_at','created_at','other_amount','other_kind','other_note']) && number(d.get('other_amount',0)) && d.get('other_kind','None') in ['None','Addition','Deduction'] && text(d.get('other_note',''),500) && ((d.get('other_kind','None') == 'None' && d.get('other_amount',0) == 0) || (d.get('other_kind','None') in ['Addition','Deduction'] && d.get('other_amount',0) > 0 && filled(d.get('other_note',''),500))) && filled(d.id,100) && filled(d.member_id,200) && filled(d.period_start,20) && filled(d.period_end,20) && number(d.base) && number(d.bonus) && number(d.incentive) && number(d.advance) && number(d.deduction) && number(d.net) && optionalText(d.released_at,40) && filled(d.created_at,40); }
     function validReturn(d) { return core(d,['id','order_id','kind','reason','amount','shipping_cost','status','inventory_restored','evidence_key','note','approved_by','created_at']) && filled(d.id,100) && filled(d.order_id,100) && d.kind in ['Refund','Return','RTS','Replacement'] && filled(d.reason,500) && number(d.amount) && number(d.shipping_cost) && d.status in ['Pending','Approved','Rejected'] && d.inventory_restored in [0,1] && optionalText(d.evidence_key,200) && text(d.note,1000) && optionalText(d.approved_by,200) && filled(d.created_at,40); }
     function validConcern(d) { return core(d,['id','customer_id','order_id','description','status','created_at']) && filled(d.id,100) && optionalText(d.customer_id,100) && optionalText(d.order_id,100) && filled(d.description,1000) && d.status in ['Open','Resolved'] && filled(d.created_at,40); }
     function validAudit(d) { return core(d,['id','actor','action','target','detail','created_at']) && filled(d.id,100) && d.actor == email() && filled(d.action,80) && filled(d.target,250) && text(d.detail,500) && filled(d.created_at,40); }
@@ -90,7 +107,7 @@ service cloud.firestore {
       allow get: if staff() && (owner() || email() == memberEmail || can('payroll',['Accounting']));
       allow list: if owner() || can('payroll',['Accounting']);
       allow create: if owner() && memberEmail != 'eggsy9tv@gmail.com' && validMember(request.resource.data) && request.resource.data.email == memberEmail;
-      allow update: if owner() && validMember(request.resource.data) && immutable(request.resource.data,['id','email','created_at']);
+      allow update: if owner() && memberEmail != 'eggsy9tv@gmail.com' && validMember(request.resource.data) && immutable(request.resource.data,['id','email','created_at']) && (memberEmail != email() || immutable(request.resource.data,['role','active','permissions','permission_scopes']));
       allow delete: if owner() && memberEmail != 'eggsy9tv@gmail.com';
     }
     match /products/{productId} {
@@ -108,7 +125,7 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow read: if can('customers',['Admin','Live Seller','Warehouse']);
       allow create: if can('customers',['Admin','Live Seller']) && validCustomer(request.resource.data) && request.resource.data.id == customerId;
-      allow update: if owner() && validCustomer(request.resource.data) && immutable(request.resource.data,['id','name','facebook','phone','address','notes','created_at']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['restricted']);
+      allow update: if validCustomer(request.resource.data) && ((owner() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['restricted'])) || (can('customers',['Admin','Live Seller']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shipping_pin'])));
       allow delete: if owner();
     }
     match /customer_names/{customerId} {
@@ -125,6 +142,20 @@ service cloud.firestore {
         (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total','status']) && request.resource.data.verified_total >= resource.data.verified_total && request.resource.data.verified_total <= resource.data.total) ||
         (owner() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock_restored']) && resource.data.stock_restored == 0 && request.resource.data.stock_restored == 1)
       );
+      allow delete: if owner();
+    }
+    match /reservations/{reservationId} {
+      allow read: if can('orders-read',['Admin','Warehouse','Accounting']) || (hasRole(['Live Seller']) && resource.data.seller == email());
+      allow create: if can('orders',['Admin','Live Seller']) && validReservation(request.resource.data)
+        && request.resource.data.id == reservationId && request.resource.data.status == 'Held'
+        && request.resource.data.order_id == null && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
+      allow update: if can('orders',['Admin','Live Seller']) && validReservation(request.resource.data)
+        && resource.data.status == 'Held' && request.resource.data.status in ['Confirmed','Cancelled']
+        && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','lines','reserved_until','notes','created_at'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','order_id'])
+        && (request.resource.data.status == 'Cancelled' && request.resource.data.order_id == null
+          || request.resource.data.status == 'Confirmed' && filled(request.resource.data.order_id,100))
+        && (owner() || role() != 'Live Seller' || resource.data.seller == email());
       allow delete: if owner();
     }
     match /order_summaries/{orderId} {
@@ -145,10 +176,11 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if owner();
     }
+    function validDownPayment(d) { let orderPath = /databases/$(database)/documents/orders/$(d.order_id); let o = getAfter(orderPath).data; return !exists(orderPath) && (o.payment_mode == 'COD' || d.method == o.payment_mode) && d.status == 'Pending' && d.amount <= o.total && d.verified_by == null && (d.id == d.order_id + '-initial' || (o.payment_mode == 'COD' && can('payments',['Admin','Accounting']))); }
     match /payments/{paymentId} {
       allow read: if can('payments',['Admin','Accounting','Live Seller']);
-      allow create: if can('payments',['Admin','Accounting']) && validPayment(request.resource.data) && request.resource.data.id == paymentId && (request.resource.data.status == 'Pending' || (owner() && paymentId.matches('^demo-.*'))) && request.resource.data.proof_key == null;
-      allow update: if can('payments',['Admin','Accounting']) && validPayment(request.resource.data) && immutable(request.resource.data,['id','order_id','amount','method','reference','proof_key','created_at']) && resource.data.status == 'Pending' && request.resource.data.status in ['Verified','Rejected'] && request.resource.data.verified_by == email();
+      allow create: if validPayment(request.resource.data) && request.resource.data.id == paymentId && request.resource.data.proof_key == null && ((request.resource.data.get('is_down_payment',0) == 0 && can('payments',['Admin','Accounting']) && (request.resource.data.status == 'Pending' || (owner() && paymentId.matches('^demo-.*')))) || (request.resource.data.get('is_down_payment',0) == 1 && can('orders',['Admin','Live Seller']) && validDownPayment(request.resource.data)));
+      allow update: if can('payments',['Admin','Accounting']) && validPayment(request.resource.data) && immutable(request.resource.data,['id','order_id','amount','method','reference','proof_key','created_at','is_down_payment','paid_at']) && resource.data.status == 'Pending' && request.resource.data.status in ['Verified','Rejected'] && request.resource.data.verified_by == email();
       allow delete: if owner();
     }
     match /cod/{codId} {
@@ -169,16 +201,25 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if owner();
     }
+    function padDatePart(v) { return v < 10 ? '0' + string(v) : string(v); }
+    function manilaDate() { let local = request.time + duration.value(8,'h'); return string(local.year()) + '-' + padDatePart(local.month()) + '-' + padDatePart(local.day()); }
+    function attendanceAllowed() { return can('attendance',['Admin','Live Seller','Warehouse','Accounting']); }
+    function validPunchIn(d, attendanceId) { return d.member_id == email() && d.date == manilaDate() && attendanceId == email() + '_' + d.date && d.status == 'Present' && d.corrected == 0 && d.approved_by == null && d.time_in == null && d.time_out == null && d.time_in_at == request.time && d.time_out_at == null && d.get('lunch_out_at',null) == null && d.get('lunch_in_at',null) == null; }
+    function openPunch() { return resource.data.member_id == email() && resource.data.date == manilaDate() && resource.data.corrected == 0 && resource.data.get('time_in_at',null) is timestamp && resource.data.get('time_out_at',null) == null; }
+    function validLunchOut(d) { return openPunch() && resource.data.get('lunch_out_at',null) == null && resource.data.get('lunch_in_at',null) == null && d.get('lunch_out_at',null) == request.time && request.time >= resource.data.time_in_at && d.diff(resource.data).affectedKeys().hasOnly(['lunch_out_at']); }
+    function validLunchIn(d) { return openPunch() && resource.data.get('lunch_out_at',null) is timestamp && resource.data.get('lunch_in_at',null) == null && d.get('lunch_in_at',null) == request.time && request.time >= resource.data.lunch_out_at && d.diff(resource.data).affectedKeys().hasOnly(['lunch_in_at']); }
+    function validPunchOut(d) { return openPunch() && (resource.data.get('lunch_out_at',null) == null || (resource.data.get('lunch_in_at',null) is timestamp && request.time >= resource.data.lunch_in_at)) && d.get('time_out_at',null) == request.time && request.time >= resource.data.time_in_at && d.diff(resource.data).affectedKeys().hasOnly(['time_out_at']); }
     match /attendance/{attendanceId} {
+      allow get: if staff() && attendanceId == email() + '_' + manilaDate();
       allow read: if owner() || can('payroll',['Accounting']) || (staff() && resource.data.member_id == email());
-      allow create: if staff() && validAttendance(request.resource.data) && request.resource.data.id == attendanceId && (owner() || (request.resource.data.member_id == email() && request.resource.data.corrected == 0));
-      allow update: if owner() && validAttendance(request.resource.data) && immutable(request.resource.data,['id','member_id','date','created_at']) && request.resource.data.corrected == 1 && request.resource.data.approved_by == email();
+      allow create: if staff() && validAttendance(request.resource.data) && request.resource.data.id == attendanceId && ((attendanceAllowed() && validPunchIn(request.resource.data,attendanceId)) || (owner() && request.resource.data.corrected == 1 && request.resource.data.approved_by == email() && filled(request.resource.data.note,500) && !request.resource.data.keys().hasAny(['time_in_at','time_out_at','lunch_out_at','lunch_in_at'])));
+      allow update: if staff() && ((attendanceAllowed() && (validLunchOut(request.resource.data) || validLunchIn(request.resource.data) || validPunchOut(request.resource.data))) || (owner() && validAttendance(request.resource.data) && immutable(request.resource.data,['id','member_id','date','created_at','time_in_at','time_out_at','lunch_out_at','lunch_in_at']) && request.resource.data.corrected == 1 && request.resource.data.approved_by == email() && filled(request.resource.data.note,500)));
       allow delete: if owner();
     }
     match /payroll/{payrollId} {
       allow read: if owner() || can('payroll',['Accounting']) || (staff() && resource.data.member_id == email());
       allow create: if can('payroll',['Accounting']) && validPayroll(request.resource.data) && request.resource.data.id == payrollId && request.resource.data.released_at == null;
-      allow update: if can('payroll',['Accounting']) && validPayroll(request.resource.data) && immutable(request.resource.data,['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','created_at']) && resource.data.released_at == null && request.resource.data.released_at is string;
+      allow update: if can('payroll',['Accounting']) && validPayroll(request.resource.data) && immutable(request.resource.data,['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','other_amount','other_kind','other_note','created_at']) && resource.data.released_at == null && request.resource.data.released_at is string;
       allow delete: if owner();
     }
     match /returns/{returnId} {
@@ -192,6 +233,67 @@ service cloud.firestore {
       allow create: if can('concerns',['Admin']) && validConcern(request.resource.data) && request.resource.data.id == concernId && request.resource.data.status == 'Open';
       allow update: if can('concerns',['Admin']) && validConcern(request.resource.data) && immutable(request.resource.data,['id','customer_id','order_id','description','created_at']);
       allow delete: if owner();
+    }
+    function taskStaff() { return hasRole(['Admin','Live Seller','Warehouse','Accounting']); }
+    function taskAssignee(e) { let m = get(/databases/$(database)/documents/members/$(e)).data; return activeMember(m) && m.role in ['Super Admin','Admin','Live Seller','Warehouse','Accounting']; }
+    function validTask(d) {
+      return d.keys().hasAll(['id','title','description','assignee','priority','due_date','status','progress_note','created_by','updated_by','created_at','assigned_at','updated_at'])
+        && d.keys().hasOnly(['id','title','description','assignee','priority','due_date','status','progress_note','created_by','updated_by','created_at','assigned_at','updated_at','review_note','reviewed_by','reviewed_at'])
+        && filled(d.id,100) && filled(d.title,150) && text(d.description,2000) && filled(d.assignee,200)
+        && d.priority in ['Low','Normal','High','Urgent'] && d.due_date is string && d.due_date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.status in ['To do','In progress','Under review','Completed','Cancelled'] && text(d.progress_note,1000)
+        && text(d.get('review_note',''),1000) && optionalText(d.get('reviewed_by',null),200)
+        && (d.get('reviewed_at',null) == null || d.get('reviewed_at',null) is timestamp)
+        && filled(d.created_by,200) && d.updated_by == email() && d.created_at is timestamp && d.assigned_at is timestamp && d.updated_at == request.time;
+    }
+    function emptyTaskReview(d) { return d.get('review_note','') == '' && d.get('reviewed_by',null) == null && d.get('reviewed_at',null) == null; }
+    function taskManagerEdit(d) {
+      return owner() && taskAssignee(d.assignee) &&
+        ((d.assignee == resource.data.assignee && immutable(d,['assigned_at','progress_note','review_note','reviewed_by','reviewed_at']) && (d.status == resource.data.status || d.status == 'Cancelled')) ||
+         (d.assignee != resource.data.assignee && d.assigned_at == request.time && d.status == 'To do' && d.progress_note == '' && emptyTaskReview(d)));
+    }
+    function taskManagerReview(d) {
+      return owner() && resource.data.status == 'Under review' && d.status in ['Completed','In progress'] &&
+        d.get('reviewed_by',null) == email() && d.get('reviewed_at',null) == request.time &&
+        (d.status == 'Completed' || filled(d.get('review_note',''),1000)) &&
+        d.diff(resource.data).affectedKeys().hasOnly(['status','review_note','reviewed_by','reviewed_at','updated_by','updated_at']);
+    }
+    function taskEmployeeProgress(d) {
+      return taskStaff() && resource.data.assignee == email() && resource.data.status in ['To do','In progress'] &&
+        d.status in ['To do','In progress','Under review'] &&
+        d.diff(resource.data).affectedKeys().hasOnly(['status','progress_note','updated_by','updated_at']);
+    }
+    match /tasks/{taskId} {
+      allow read: if owner() || (taskStaff() && resource.data.assignee == email());
+      allow create: if owner() && validTask(request.resource.data) && request.resource.data.id == taskId && taskAssignee(request.resource.data.assignee) && request.resource.data.created_by == email() && request.resource.data.created_at == request.time && request.resource.data.assigned_at == request.time && request.resource.data.status == 'To do' && request.resource.data.progress_note == '' && emptyTaskReview(request.resource.data);
+      allow update: if validTask(request.resource.data) && immutable(request.resource.data,['id','created_by','created_at']) &&
+        (taskManagerEdit(request.resource.data) || taskManagerReview(request.resource.data) || taskEmployeeProgress(request.resource.data));
+      allow delete: if false;
+    }
+    // Public reset requests are write-only signals, never authentication or access grants.
+    // Only assigned accounts can be targeted; one pending request per account.
+    function validResetRequest(d, target) {
+      return core(d,['email','status','requested_at','reviewed_at','reviewed_by']) && d.email == target
+        && filled(target,200) && d.status == 'Pending' && d.requested_at == request.time
+        && d.reviewed_at == null && d.reviewed_by == null
+        && (target == 'eggsy9tv@gmail.com' || exists(/databases/$(database)/documents/members/$(target)));
+    }
+    match /password_requests/{target} {
+      allow read: if owner();
+      allow create: if validResetRequest(request.resource.data,target);
+      allow update: if (resource.data.status != 'Pending' && resource.data.reviewed_at is timestamp
+          && request.time >= resource.data.reviewed_at + duration.value(24,'h') && validResetRequest(request.resource.data,target))
+        || (owner() && resource.data.status == 'Pending' && request.resource.data.status in ['Email sent','Dismissed']
+          && request.resource.data.reviewed_by == email() && request.resource.data.reviewed_at == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewed_at','reviewed_by']));
+      allow delete: if false;
+    }
+    match /access_requests/{target} {
+      allow read: if owner();
+      allow create: if signed() && email() == target && !exists(/databases/$(database)/documents/members/$(target))
+        && core(request.resource.data,['email','requested_at']) && request.resource.data.email == target
+        && filled(target,200) && request.resource.data.requested_at == request.time;
+      allow update, delete: if false;
     }
     match /audit/{auditId} {
       allow read: if owner() || (hasRole(['Warehouse']) && resource.data.action == 'order.packed');

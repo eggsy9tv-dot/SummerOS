@@ -129,3 +129,47 @@ h1{font-size:clamp(25px,3vw,36px);margin:0;letter-spacing:-.035em}h2{font-size:1
 .login-card{width:min(100%,480px);padding:36px;border:1px solid #e9d4e6;border-radius:22px;background:linear-gradient(145deg,#fffafd,#f8eff9);box-shadow:0 20px 50px #aa90ab30}
 .login-card h1{margin:12px 0}.login-card .field{margin-top:18px}.login-card .actions{margin:18px 0}.login-card .helper{margin:18px 0 0}
 .side-signout,.account-signout{border:0;background:transparent;padding:0;color:inherit;text-decoration:none;font:inherit;cursor:pointer}.side-signout:hover,.account-signout:hover{text-decoration:underline}
+
+/* Role-aware notification center */
+.notification-wrap{position:relative;flex:none}.notification-bell{position:relative}.notification-count{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;border-radius:20px;background:#c34970;color:white;font-size:10px;font-weight:800;display:grid;place-items:center;border:1px solid #fff}.notification-backdrop{position:fixed;inset:0;background:transparent;border:0;z-index:80;cursor:default}.notification-panel{position:absolute;right:0;top:calc(100% + 12px);width:min(380px,calc(100vw - 24px));z-index:81;border:1px solid #dfd0e3;border-radius:16px;background:#fffafd;color:#26334b;box-shadow:0 16px 45px #38244829;overflow:hidden;text-align:left}.notification-heading{display:flex;align-items:center;justify-content:space-between;padding:16px 17px 12px;background:#f7edf8}.notification-heading strong{font-size:17px}.notification-heading small{display:block;color:#796d87;margin-top:3px}.notification-icon{background:none;border:0;color:#5d4b70;display:grid;place-items:center;padding:8px;cursor:pointer}.notification-toolbar{display:flex;align-items:center;gap:5px;padding:8px 12px;border-bottom:1px solid #ede1ed}.notification-toolbar button{font:inherit;font-weight:700;color:#6f617d;background:none;border:0;border-radius:8px;padding:8px;cursor:pointer}.notification-toolbar button.selected{background:#eadbf4;color:#4b316c}.notification-toolbar .notification-mark{margin-left:auto;font-size:12px}.notification-toolbar button:disabled{opacity:.45;cursor:default}.notification-list{max-height:min(55vh,460px);overflow:auto;overscroll-behavior:contain}.notification-item{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;padding:12px 15px;border:0;border-bottom:1px solid #eee5ef;background:#fffafd;color:#26334b;cursor:pointer;font:inherit}.notification-item.unread{background:#f9eef8}.notification-item:hover,.notification-item:focus-visible{background:#efe0f4}.notification-dot{flex:none;width:9px;height:9px;border-radius:50%;margin-top:6px;background:#9a77bc}.notification-dot.attention{background:#d68250}.notification-text{min-width:0;flex:1;overflow-wrap:anywhere}.notification-text strong,.notification-text span,.notification-text small{display:block}.notification-text span{font-size:12px;color:#536077;margin-top:3px}.notification-text small{font-size:10px;color:#796d87;margin-top:5px}.notification-unread{width:7px;height:7px;border-radius:50%;background:#bd4977;margin-top:7px;flex:none}.notification-footer,.notification-empty{padding:14px;color:#796d87;font-size:11px;text-align:center}.notification-footer{border-top:1px solid #ede1ed}.notification-empty{padding:35px 15px;font-size:13px}@media(max-width:760px){.notification-panel{position:fixed;top:70px;right:10px;left:10px;width:auto;max-width:none}.notification-list{max-height:60vh}.topright{gap:7px}.topbar .eyebrow{max-width:95px;line-height:1.4}.notification-count{right:-4px}}@media print{.notification-wrap{display:none!important}}
+
+/* Summer Preloved launch branding */
+.brand .brandmark.brandmark-custom{width:64px;height:64px;flex:0 0 64px;border-radius:15px;background:#fff;box-shadow:0 4px 14px #5b287b14;border:1px solid #e4cce5;overflow:hidden;display:grid;place-items:center}
+.brandmark.brandmark-custom:before,.brandmark.brandmark-custom:after{display:none;content:none}
+.brandmark-custom img{display:block;width:100%;height:100%;object-fit:contain;padding:3px;box-sizing:border-box}
+.brand .brand-copy{min-width:0}
+.summer-wordmark,.brand .summer-wordmark{font-family:inherit;font-weight:850;letter-spacing:-.055em;color:#42244f;line-height:1.08}
+.summer-wordmark>span,.brand .summer-wordmark>span{color:#a1408a}
+.brand .summer-wordmark{font-size:25px;white-space:nowrap}
+.brand .brand-copy small{display:block;margin-top:6px;letter-spacing:.13em;font-size:9px;line-height:1.35;font-weight:700;color:#805680}
+.brand:has(.brandmark-custom){padding-left:8px;padding-right:4px;gap:10px}
+.login-screen{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(circle at 15% 20%,#f8dce9 0,transparent 42%),radial-gradient(circle at 85% 80%,#f8e7ae 0,transparent 42%),#fff8f6}
+.login-screen:before{content:"";position:absolute;z-index:-1;inset:0;pointer-events:none;background:url("/images/summer-brand.webp") no-repeat left 5vw center;background-size:min(41vw,620px);opacity:.19;mix-blend-mode:multiply}
+.login-card{position:relative;z-index:1}
+.login-brand{display:flex;align-items:center;flex-direction:column;gap:8px;margin:0 0 15px}
+.login-brand img{width:112px;height:112px;object-fit:contain;border-radius:18px;mix-blend-mode:multiply}
+.login-card .login-welcome{margin:0 0 10px;text-align:center;line-height:1.08}
+.login-welcome .welcome-kicker{display:block;font-size:17px;font-weight:600;letter-spacing:.01em;color:#73617e;margin-bottom:6px}
+.login-welcome .summer-wordmark{display:block;font-size:clamp(40px,5vw,54px)}
+.login-card .login-welcome+.muted{text-align:center;margin-bottom:22px}
+@media(max-width:760px){.login-screen{padding:18px}.login-screen:before{background-position:center 10%;background-size:90vw;opacity:.09}.login-card{padding:25px}.login-brand img{width:92px;height:92px}.login-welcome .summer-wordmark{font-size:43px}}
+
+/* Launch login: keep the compact logo, remove the watermark. */
+.login-screen:before{display:none;content:none}.forgot-link{background:none;border:0;color:#783778;padding:3px 0;font:inherit;font-weight:750;cursor:pointer;text-decoration:underline;text-underline-offset:3px}.login-card h2{color:#42244f;margin-top:18px}
+
+/* Keep the mobile toolbar on one line, including installed-app safe areas. */
+.topbar-brand{display:flex;align-items:center;gap:9px;min-width:0}.mobile-wordmark{display:none}
+@media(max-width:760px){
+.topbar{height:68px;gap:6px;padding-inline:12px;align-items:center;flex-wrap:nowrap}
+.topbar-brand{flex:1 1 auto;gap:7px;min-width:0;flex-wrap:nowrap}
+.topbar-brand .mobilehead{display:grid;place-items:center;width:40px;height:40px;min-height:40px;padding:0;flex:0 0 40px}
+.topbar-brand .desktop-operations{display:none}
+.topbar-brand .mobile-wordmark{display:block;white-space:nowrap;font-size:clamp(16px,4.6vw,21px);letter-spacing:-.055em}
+.topright{flex:0 0 auto;gap:6px;flex-wrap:nowrap}.topright .btn{width:36px;height:36px;min-height:36px;flex:0 0 36px;padding:0}
+.topright .avatar{width:30px;height:30px;flex:0 0 30px;font-size:12px;box-shadow:none}
+.topright .account-signout{font-size:11px;white-space:nowrap;padding:4px 0;flex:none}
+}
+@media(max-width:350px){.topbar{padding-inline:8px;gap:4px}.topbar-brand{gap:5px}.topbar-brand .mobilehead{width:34px;flex-basis:34px;height:36px;min-height:36px}.topright{gap:4px}.topright .btn{width:32px;height:34px;flex-basis:32px}.topright .avatar{display:none}.topbar-brand .mobile-wordmark{font-size:16px}}
+@media(display-mode:standalone){body{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}.sidebar{padding-top:max(20px,env(safe-area-inset-top))}}
+
+.shipping-map-section{border:1px solid #e1cce5;border-radius:12px;padding:14px;margin:14px 0;background:#fffafd}.shipping-map-section .helper{margin:6px 0 10px}.shipping-map{height:300px;width:100%;border-radius:10px;isolation:isolate;z-index:0;background:#f0eaf3}.shipping-map-input{display:flex;gap:8px;align-items:center}.shipping-map-input input{min-width:0;flex:1}.shipping-map-input button{white-space:nowrap}.shipping-pin-link{display:inline-block;margin:5px 6px 5px 0;text-decoration:underline}.shipping-map-pin span{display:block;width:27px;height:27px;background:#a1408a;border:3px solid #fff;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 2px 5px #42244f77}.shipping-map-pin span:after{content:"";position:absolute;width:9px;height:9px;background:#fff;border-radius:50%;top:6px;left:6px}.shipping-map-section .notice{overflow-wrap:anywhere}@media(max-width:600px){.shipping-map{height:240px}.shipping-map-section{padding:10px}}
