@@ -5,18 +5,12 @@ import { amount, can, choice, money, qty, required, str } from "./permissions";
 import { getMember } from "./state";
 import { shippingPin } from "./customer-location";
 import { loginEmail } from "./username";
+import { commerceAct, commerceActions } from "./commerce-actions";
 
 type Row = Record<string, any>;
 const ref = (table: string, id: string) => doc(firestore, table, id);
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
-function paymentTimestamp(dateValue:unknown,timeValue:unknown) {
-  const paymentDate=required(dateValue,"Payment date",10),paymentTime=required(timeValue,"Payment time",5);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)||!/^\d{2}:\d{2}$/.test(paymentTime))throw Error("Enter a valid payment date and time.");
-  const paidAt=new Date(paymentDate+"T"+paymentTime+":00+08:00");
-  if(!Number.isFinite(paidAt.getTime())||paidAt.getTime()>Date.now()+60000||new Date(paidAt.getTime()+28800000).toISOString().slice(0,16)!==paymentDate+"T"+paymentTime)throw Error("Enter a valid payment date and time, not in the future.");
-  return paidAt.toISOString();
-}
 function releaseEta(body:Row) {
   if(body.releaseTiming==="Pending release date")return "Pending release date";
   const eta=required(body.reservedUntil,"ETA / release date",10);
@@ -24,7 +18,7 @@ function releaseEta(body:Row) {
   return eta;
 }
 const audit = (actor: string, action: string, target: string, detail = "") => ({id: id(), actor, action, target, detail, created_at: now()});
-const orderSummary = (o: Row) => ({id:o.id,ref:o.ref,customer_id:o.customer_id,channel:o.channel,payment_mode:o.payment_mode,status:o.status,shipping_fee:o.shipping_fee,discount:o.discount,total:o.total,verified_total:o.verified_total,tracking:o.tracking,courier:o.courier,shipped_at:o.shipped_at,delivered_at:o.delivered_at,created_at:o.created_at});
+
 const item = async (table: string, key: string) => {
   const snap = await getDoc(ref(table,key));
   return snap.exists() ? snap.data() as Row : null;
@@ -40,18 +34,19 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
   needs(m.role !== "Client Viewer");
   const owner = m.role === "Owner" || m.role === "Super Admin";
   const scoped: Record<string,string> = {
-    product:"owner",stock:"inventory",customer:"customers",customerPin:"customers",restrict:"customers",order:"orders",orderStatus:"orders",reservation:"orders",reservationStatus:"orders",reservationEta:"orders",packed:"orders-read",
+    product:"owner",stock:"inventory",customer:"customers",customerPin:"customers",restrict:"customers",order:"orders",editOrder:"orders",editReservation:"orders",collectibleDetails:"orders",orderStatus:"orders",reservation:"orders",reservationStatus:"orders",reservationEta:"orders",packed:"orders-read",
     payment:"payments",verifyPayment:"payments",codUpdate:"cod",remittance:"cod",bulkRemittance:"cod",expense:"expenses",
     task:"owner",taskProgress:"tasks",taskReview:"owner",member:"owner",attendance:"attendance",attendanceCorrection:"owner",payroll:"payroll",releasePayroll:"payroll",
     return:"returns",approveReturn:"owner",concern:"concerns",concernStatus:"concerns",invoiceTemplate:"owner",
   };
   needs(Boolean(scoped[action]) && (scoped[action] === "owner" ? owner : action === "attendance" || can(m,scoped[action])));
+  if(commerceActions.has(action)) return commerceAct(firestore,m,action,body);
   const batch = writeBatch(firestore);
   switch(action) {
     case "product": {
       const code = required(body.code,"Product code",40).toUpperCase();
       if (await item("products",code)) throw Error("Product code already exists.");
-      const p = {id:code,code,name:required(body.name,"Product name"),category:str(body.category)||"General",supplier:str(body.supplier),price:amount(body.price,true),stock:0,incoming:qty(body.incoming||0),low_at:qty(body.lowAt||5),is_freebie:body.isFreebie?1:0,created_at:t};
+      const p = {id:code,code,name:required(body.name,"Product name"),category:str(body.category)||"General",supplier:str(body.supplier),price:amount(body.price,true),stock:0,incoming:0,low_at:qty(body.lowAt||5),is_freebie:body.isFreebie?1:0,created_at:t};
       batch.set(ref("products",code),p); batch.set(ref("product_costs",code),{id:code,capital:amount(body.capital,true),created_at:t});
       addAudit(batch,actor,"product.created",code); break;
     }
@@ -83,69 +78,6 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
       const customerId=required(body.customerId,"Customer");
       batch.update(ref("customers",customerId),{restricted:body.restricted?1:0});batch.update(ref("customer_names",customerId),{restricted:body.restricted?1:0});addAudit(batch,actor,"customer.restriction",customerId);break;
     }
-    case "reservation": {
-      const customer=await item("customers",String(body.customerId));
-      if(!customer?.phone||!customer.address)throw Error("Choose a customer with a complete address and contact number.");
-      if(customer.restricted&&!owner)throw Error("Restricted customer. Owner review required.");
-      const lines=Array.isArray(body.lines)?body.lines as Row[]:[];
-      if(!lines.length||lines.length>20)throw Error("Add between 1 and 20 products.");
-      const seen=new Set<string>();
-      const prepared=await Promise.all(lines.map(async line=>{
-        const pid=required(line.productId,"Product"),quantity=qty(line.quantity);
-        if(!quantity||seen.has(pid))throw Error("Choose each product once and enter a quantity.");
-        seen.add(pid);
-        const p=await item("products",pid);if(!p)throw Error("Product no longer exists.");
-        return {product_id:pid,quantity,name:p.name,code:p.code,price:line.freebie?0:p.price,freebie:line.freebie?1:0,note:str(line.note,500)};
-      }));
-      const until=releaseEta(body);
-      const shipping=amount(body.shippingFee,true),discount=amount(body.discount,true);
-      const total=money(prepared.reduce((s,p)=>s+p.price*p.quantity,0)+shipping-discount);
-      if(total<0)throw Error("Discount exceeds the total.");
-      const mode=choice(body.paymentMode,["GCash","Bank transfer","Cash","COD"],"payment mode");
-      const channel=choice(body.channel,["Live selling","Direct PM"],"sales channel");
-      const reservationRef=`RES-${t.slice(0,10).replaceAll("-","")}-${key.slice(0,8).toUpperCase()}`;
-      const orderId=id(),deposit=amount(body.initialAmount,true);
-      if(deposit>total)throw Error("Down payment exceeds the reservation total.");
-      const depositMethod=deposit>0?(mode==="COD"?choice(body.initialMethod,["GCash","Bank transfer","Cash"],"down payment method"):mode):null;
-      const paidAt=deposit>0?paymentTimestamp(body.paymentDate,body.paymentTime):null;
-      await runTransaction(firestore,async tx=>{
-        const snaps=await Promise.all(prepared.map(p=>tx.get(ref("products",p.product_id))));
-        snaps.forEach((snap,i)=>{if(!snap.exists())throw Error(`Product ${prepared[i].code} no longer exists.`)});
-        const reservedLines=prepared.map((p,i)=>({...p,allocated_quantity:Math.min(p.quantity,snaps[i].data()!.stock)}));
-        const record={id:key,ref:reservationRef,customer_id:customer.id,channel,payment_mode:mode,seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,down_payment:deposit,verified_total:0,lines:reservedLines,status:"Held",reserved_until:until,notes:str(body.notes,1000),order_id:orderId,created_at:t};
-        tx.set(ref("reservations",key),record);
-        if(deposit>0)tx.set(ref("payments",orderId+"-initial"),{id:orderId+"-initial",order_id:orderId,reservation_id:key,amount:deposit,method:depositMethod,status:"Pending",reference:str(body.initialReference,100),proof_key:null,verified_by:null,created_at:t,paid_at:paidAt,is_down_payment:1});
-        reservedLines.forEach((p,i)=>{if(!p.allocated_quantity)return;tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.allocated_quantity});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.product_id,quantity:-p.allocated_quantity,kind:"Reservation",reference:reservationRef,note:"Stock held",actor,created_at:t})});
-        const a=audit(actor,"reservation.created",reservationRef);tx.set(ref("audit",a.id),a);
-      });return {ok:true,ref:reservationRef};
-    }
-    case "reservationStatus": {
-      const reservationId=required(body.reservationId,"Reservation"),status=choice(body.status,["Confirmed","Cancelled"],"reservation action");
-      await runTransaction(firestore,async tx=>{
-        const snap=await tx.get(ref("reservations",reservationId));if(!snap.exists()||snap.data().status!=="Held")throw Error("Reservation is no longer held.");
-        const r=snap.data(),lines=r.lines as Row[];
-        const deposit=r.order_id?await tx.get(ref("payments",r.order_id+"-initial")):null;
-        if(status==="Cancelled"){
-          if(deposit?.exists()&&deposit.data().status!=="Rejected")throw Error("This reservation has a down payment. Confirm it as an order, then use the order refund and cancellation flow.");
-          const products=await Promise.all(lines.map(line=>tx.get(ref("products",line.product_id))));
-          products.forEach((p,i)=>{if(!p.exists())throw Error(`Product ${lines[i].code} no longer exists.`)});
-          products.forEach((p,i)=>{const held=lines[i].allocated_quantity??lines[i].quantity;if(!held)return;tx.update(p.ref,{stock:p.data()!.stock+held});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:held,kind:"Reservation cancelled",reference:r.ref,note:"Stock released",actor,created_at:t})});
-          tx.update(snap.ref,{status:"Cancelled"});
-        }else{
-          const unallocated=lines.map(line=>line.quantity-(line.allocated_quantity??line.quantity));
-          const incoming=await Promise.all(lines.map((line,i)=>unallocated[i]?tx.get(ref("products",line.product_id)):Promise.resolve(null)));
-          incoming.forEach((p,i)=>{if(unallocated[i]&&(!p?.exists()||p.data()!.stock<unallocated[i]))throw Error(`Awaiting ${unallocated[i]} box(es) of ${lines[i].code}. Add stock before confirming this advance order.`)});
-          const orderId=r.order_id||id(),orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${orderId.slice(0,8).toUpperCase()}`;
-          const order={id:orderId,ref:orderRef,reservation_id:r.id,customer_id:r.customer_id,channel:r.channel,payment_mode:r.payment_mode,status:"Confirmed",seller:r.seller,shipping_fee:r.shipping_fee,discount:r.discount,total:r.total,verified_total:r.verified_total||0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:r.notes,created_at:t};
-          tx.set(ref("orders",orderId),order);tx.set(ref("order_summaries",orderId),orderSummary(order));
-          lines.forEach(line=>{const lineId=id();tx.set(ref("order_items",lineId),{id:lineId,order_id:orderId,product_id:line.product_id,name:line.name,code:line.code,quantity:line.quantity,price:line.price,freebie:line.freebie,note:line.note})});
-          incoming.forEach((p,i)=>{if(!p||!unallocated[i])return;tx.update(p.ref,{stock:p.data()!.stock-unallocated[i]});const moveId=id();tx.set(ref("stock_moves",moveId),{id:moveId,product_id:lines[i].product_id,quantity:-unallocated[i],kind:"Advance order",reference:orderRef,note:"Reserved boxes fulfilled",actor,created_at:t})});
-          if(r.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:money(r.total-(r.verified_total||0)),remitted_total:0,due_at:null,remarks:""});
-          tx.update(snap.ref,{status:"Confirmed",order_id:orderId});
-        }
-        const a=audit(actor,status==="Cancelled"?"reservation.cancelled":"reservation.confirmed",r.ref);tx.set(ref("audit",a.id),a);
-      });return {ok:true};
-    }
     case "reservationEta": {
       const reservationId=required(body.reservationId,"Reservation"),eta=releaseEta(body);
       await runTransaction(firestore,async tx=>{
@@ -156,98 +88,10 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
         const a=audit(actor,"reservation.eta",snap.data().ref,eta);tx.set(ref("audit",a.id),a);
       });return {ok:true};
     }
-    case "order": {
-      const customer=await item("customers",String(body.customerId));
-      if(!customer?.phone||!customer.address)throw Error("Choose a customer with a complete address and contact number.");
-      if(customer.restricted&&!owner)throw Error("Restricted customer. Owner review required.");
-      const lines=Array.isArray(body.lines)?body.lines as Row[]:[];
-      if(!lines.length||lines.length>20)throw Error("Add between 1 and 20 products.");
-      const seen=new Set<string>();
-      const prepared: Row[]=await Promise.all(lines.map(async line=>{
-        const pid=required(line.productId,"Product"),quantity=qty(line.quantity);
-        if(!quantity||seen.has(pid))throw Error("Choose each product once and enter a quantity.");seen.add(pid);
-        const product=await item("products",pid);if(!product)throw Error("Product no longer exists.");
-        return {...(product as Row),quantity,freebie:Boolean(line.freebie),note:str(line.note,500)};
-      }));
-      const shipping=amount(body.shippingFee,true),discount=amount(body.discount,true);
-      const total=money(prepared.reduce((s,p)=>s+(p.freebie?0:p.price*p.quantity),0)+shipping-discount);
-      if(total<0)throw Error("Discount exceeds the order total.");
-      const mode=choice(body.paymentMode,["GCash","Bank transfer","Cash","COD"],"payment mode");
-      const received=amount(body.initialAmount,true);
-      if(total>0&&received<=0)throw Error("Record a full or partial payment before creating this order.");
-      if(received>total)throw Error("Payment cannot exceed the order total.");
-      const receiptMethod=received>0?(mode==="COD"?choice(body.initialMethod,["GCash","Bank transfer","Cash"],"payment method"):mode):null;
-      const receiptDate=received>0?paymentTimestamp(body.paymentDate,body.paymentTime):t;
-      const channel=choice(body.channel,["Live selling","Direct PM"],"sales channel");
-      const orderRef=`SUM-${t.slice(0,10).replaceAll("-","")}-${key.slice(0,8).toUpperCase()}`;
-      await runTransaction(firestore,async tx=>{
-        const snaps=await Promise.all(prepared.map(p=>tx.get(ref("products",p.id))));
-        for(let i=0;i<snaps.length;i++)if(!snaps[i].exists()||snaps[i].data()!.stock<prepared[i].quantity)throw Error(`Not enough stock for ${prepared[i].code}.`);
-        const order={id:key,ref:orderRef,customer_id:customer.id,channel,payment_mode:mode,status:"Confirmed",seller:str(body.seller)||actor,shipping_fee:shipping,discount,total,verified_total:0,tracking:"",courier:"",shipped_at:null,delivered_at:null,stock_restored:0,notes:str(body.notes,1000),created_at:t};
-        tx.set(ref("orders",key),order);tx.set(ref("order_summaries",key),orderSummary(order));
-        for(let i=0;i<prepared.length;i++){
-          const p=prepared[i],lineId=id(),moveId=id();
-          tx.update(snaps[i].ref,{stock:snaps[i].data()!.stock-p.quantity});
-          tx.set(ref("order_items",lineId),{id:lineId,order_id:key,product_id:p.id,name:p.name,code:p.code,quantity:p.quantity,price:p.freebie?0:p.price,freebie:p.freebie?1:0,note:p.note});
-          tx.set(ref("stock_moves",moveId),{id:moveId,product_id:p.id,quantity:-p.quantity,kind:"Order",reference:orderRef,note:"",actor,created_at:t});
-        }
-        if(mode==="COD")tx.set(ref("cod",key),{id:key,order_id:key,expected:total,remitted_total:0,due_at:null,remarks:""});
-        if(received>0){const paymentId=key+"-initial";tx.set(ref("payments",paymentId),{id:paymentId,order_id:key,amount:received,method:receiptMethod,status:"Pending",reference:str(body.initialReference,100),proof_key:null,verified_by:null,created_at:t,paid_at:receiptDate,is_down_payment:1});}
-        const a=audit(actor,"order.created",orderRef);tx.set(ref("audit",a.id),a);
-      });return {ok:true,ref:orderRef};
-    }
-    case "orderStatus": {
-      const status=choice(body.status,["Confirmed","Paid","Shipped","Delivered","Cancelled","RTS"],"order status");
-      const orderId=required(body.orderId,"Order"),lines=(status==="Cancelled"||body.restoreStock)?(await entries("order_items")).filter(i=>i.order_id===orderId):[];
-      await runTransaction(firestore,async tx=>{
-        const order=await tx.get(ref("orders",orderId));if(!order.exists())throw Error("Order not found.");
-        const o=order.data();if(["Cancelled","RTS"].includes(o.status))throw Error("A closed order cannot be changed.");
-        if(status==="Paid"&&o.verified_total<o.total)throw Error("Verify the full payment first.");
-        if(status==="Shipped"&&!str(body.tracking))throw Error("Enter a tracking number.");
-        if(status==="RTS"&&!(["Shipped","Delivered"].includes(o.status)))throw Error("Only shipped orders can be marked RTS.");
-        const restore=["Cancelled","RTS"].includes(status)&&!o.stock_restored&&(status==="Cancelled"||Boolean(body.restoreStock));
-        const products=restore?await Promise.all(lines.map(i=>tx.get(ref("products",i.product_id)))):[];
-        tx.update(order.ref,{status,tracking:str(body.tracking,100)||o.tracking,courier:str(body.courier,100)||o.courier,shipped_at:status==="Shipped"?t:o.shipped_at,delivered_at:status==="Delivered"?t:o.delivered_at,stock_restored:restore?1:o.stock_restored});
-        tx.update(ref("order_summaries",orderId),{status,tracking:str(body.tracking,100)||o.tracking,courier:str(body.courier,100)||o.courier,shipped_at:status==="Shipped"?t:o.shipped_at,delivered_at:status==="Delivered"?t:o.delivered_at});
-        if(restore)lines.forEach((line,i)=>{if(!products[i].exists())return;tx.update(products[i].ref,{stock:products[i].data()!.stock+line.quantity});const mid=id();tx.set(ref("stock_moves",mid),{id:mid,product_id:line.product_id,quantity:line.quantity,kind:status,reference:o.ref,note:"Stock returned",actor,created_at:t})});
-        const a=audit(actor,"order.status",o.ref,status);tx.set(ref("audit",a.id),a);
-      });return {ok:true};
-    }
     case "packed": {
       const o=await item("orders",String(body.orderId));if(!o||["Cancelled","RTS","Delivered"].includes(o.status))throw Error("Order is not awaiting packing.");
       const packedId=`packed-${o.id}`;
       batch.set(ref("audit",packedId),{id:packedId,actor,action:"order.packed",target:o.ref,detail:"",created_at:t});break;
-    }
-    case "payment": {
-      const o=await item("orders",String(body.orderId));if(!o||["Cancelled","RTS"].includes(o.status))throw Error("Choose an active order.");
-      const paidAt=paymentTimestamp(body.paymentDate,body.paymentTime);
-      batch.set(ref("payments",key),{id:key,order_id:o.id,amount:amount(body.amount),paid_at:paidAt,method:choice(body.method,["GCash","Bank transfer","Cash"],"method"),status:"Pending",reference:str(body.reference,100),proof_key:null,verified_by:null,created_at:t});addAudit(batch,actor,"payment.recorded",o.id);break;
-    }
-    case "verifyPayment": {
-      await runTransaction(firestore,async tx=>{
-        const p=await tx.get(ref("payments",String(body.paymentId)));if(!p.exists()||p.data().status!=="Pending")throw Error("Payment no longer pending.");
-        const o=await tx.get(ref("orders",p.data().order_id));
-        const reservation=!o.exists()&&p.data().reservation_id?await tx.get(ref("reservations",p.data().reservation_id)):null;
-        const r=reservation?.data();
-        if(!o.exists()&&(!r||r.status!=="Held"||r.order_id!==p.data().order_id))throw Error("Order or reservation not found.");
-        if(r&&reservation){
-          const next=body.verified?"Verified":"Rejected",verified=(r.verified_total||0)+(next==="Verified"?p.data().amount:0);
-          if(verified>r.total+.001)throw Error("Verified deposits exceed the reservation total.");
-          tx.update(p.ref,{status:next,verified_by:actor});
-          if(next==="Verified")tx.update(reservation.ref,{verified_total:verified});
-          const a=audit(actor,"reservation.payment.reviewed",p.id,next);tx.set(ref("audit",a.id),a);
-          return;
-        }
-        const orderData=o.data();if(!orderData)throw Error("Order not found.");
-        const cod=orderData.payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
-        const next=body.verified?"Verified":"Rejected",verified=orderData.verified_total+(next==="Verified"?p.data().amount:0);
-        if(verified+(cod?.exists()?Number(cod.data()!.remitted_total||0):0)>orderData.total+.001)throw Error("Verified payments plus existing COD remittances exceed the order total.");
-        tx.update(p.ref,{status:next,verified_by:actor});
-        const status=next==="Verified"&&orderData.payment_mode!=="COD"&&orderData.status==="Confirmed"&&verified>=orderData.total?"Paid":orderData.status;
-        tx.update(o.ref,{verified_total:verified,status});tx.update(ref("order_summaries",o.id),{verified_total:verified,status});
-        if(cod?.exists()&&next==="Verified")tx.update(cod.ref,{expected:money(Math.max(0,orderData.total-verified))});
-        const a=audit(actor,"payment.reviewed",p.id,next);tx.set(ref("audit",a.id),a);
-      });return {ok:true};
     }
     case "codUpdate": {
       batch.update(ref("cod",required(body.codId,"COD record")),{due_at:str(body.dueAt)||null,remarks:str(body.remarks,1000)});addAudit(batch,actor,"cod.updated",String(body.codId));break;
@@ -382,9 +226,11 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
     }
     case "approveReturn": {
       const record=await item("returns",String(body.returnId));if(!record||record.status!=="Pending")throw Error("Request no longer pending.");
+      const restoreOrder=body.restoreStock?await item("orders",record.order_id):null;
       const lines=body.restoreStock?(await entries("order_items")).filter(i=>i.order_id===record.order_id):[];
       await runTransaction(firestore,async tx=>{
         const r=await tx.get(ref("returns",record.id));const o=await tx.get(ref("orders",record.order_id));if(!r.exists()||r.data().status!=="Pending")throw Error("Request no longer pending.");
+        if(restoreOrder&&Number(o.data()?.revision||0)!==Number(restoreOrder.revision||0))throw Error("Order items changed. Reopen the return review.");
         const restore=Boolean(body.approved&&body.restoreStock&&o.exists()&&!o.data().stock_restored);
         const products=restore?await Promise.all(lines.map(i=>tx.get(ref("products",i.product_id)))):[];
         tx.update(r.ref,{status:body.approved?"Approved":"Rejected",approved_by:actor,inventory_restored:restore?1:0});
@@ -393,7 +239,7 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
       });return {ok:true};
     }
     case "concern": {
-      batch.set(ref("concerns",key),{id:key,customer_id:str(body.customerId)||null,order_id:str(body.orderId)||null,description:required(body.description,"Concern",1000),status:"Open",created_at:t});addAudit(batch,actor,"concern.created",key);break;
+      batch.set(ref("concerns",key),{id:key,customer_id:null,order_id:null,facebook_name:required(body.facebookName,"Facebook name",250),description:required(body.description,"Concern",1000),status:"Open",created_at:t});addAudit(batch,actor,"concern.created",key);break;
     }
     case "concernStatus": {
       batch.update(ref("concerns",required(body.concernId,"Concern")),{status:choice(body.status,["Open","Resolved"],"status")});addAudit(batch,actor,"concern.updated",String(body.concernId));break;
