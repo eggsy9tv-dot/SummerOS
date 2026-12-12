@@ -84,7 +84,10 @@ Run Firestore rules tests using an available Java runtime and
 
 ## Revision checks
 
-Run `npm run test:unit`, `npx tsc --noEmit`, and `npm run build:firebase`.
+Run `npm run test:unit`, `npm run test:ui`, `npx tsc --noEmit`, and `npm run build:firebase`.
+The UI suite renders the production workspace with in-memory records and checks
+the requested forms, columns, filters, balances, screenshot changes and role
+restrictions. It never connects to production services.
 With Java 21+ installed, `npm run test:firestore` starts local Auth/Firestore
 emulators and runs the existing permissions/auth suite plus the commerce
 transaction regressions. No production records or login credentials are used.
