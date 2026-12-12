@@ -42,12 +42,44 @@ service cloud.firestore {
         && filled(d.address,500) && d.restricted in [0,1] && text(d.notes,1000) && filled(d.created_at,40);
     }
     function validCustomerName(d) { return core(d,['id','name','restricted','created_at']) && filled(d.id,100) && filled(d.name,250) && d.restricted in [0,1] && filled(d.created_at,40); }
+    function validBalances(d) {
+      return number(d.get('pending_total',0)) && d.get('pending_total',0) + d.get('verified_total',0) <= d.total + 0.001;
+    }
+    function validTracking(d) {
+      return d.get('tracking_numbers',[]) is list && d.get('tracking_numbers',[]).size() <= 1000
+        && d.get('tracking_numbers',[]).toSet().size() == d.get('tracking_numbers',[]).size()
+        && (d.get('tracking_numbers',[]).size() == 0 || d.tracking == d.tracking_numbers[0]);
+    }
+    function validCollectible(d) {
+      let c = d.get('collectible',null);
+      return c == null || (d.payment_mode == 'Pay later' && c is map && core(c,['released_at','due_at','remarks'])
+        && c.released_at is string && c.released_at.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && c.due_at is string && c.due_at.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && c.due_at >= c.released_at && text(c.remarks,1000));
+    }
+    function editableOrder(o) {
+      return can('orders',['Admin','Live Seller']) && o.status in ['Confirmed','Paid']
+        && (owner() || role() != 'Live Seller' || o.seller == email());
+    }
+    function summaryMatches(d) {
+      let o = getAfter(/databases/$(database)/documents/orders/$(d.id)).data;
+      return d.diff(o).affectedKeys().hasOnly(['seller','stock_restored','notes','reservation_id','pending_total','revision','collectible','payment_event']);
+    }
+    function validReview(d, orderId) {
+      let pid = d.get('payment_event',orderId + '-initial');
+      let before = get(/databases/$(database)/documents/payments/$(pid)).data;
+      let after = getAfter(/databases/$(database)/documents/payments/$(pid)).data;
+      return before.status == 'Pending' && before.order_id == orderId && after.verified_by == email()
+        && after.status in ['Verified','Rejected']
+        && d.get('verified_total',0) == resource.data.get('verified_total',0) + (after.status == 'Verified' ? before.amount : 0)
+        && (!resource.data.keys().hasAny(['pending_total']) || d.get('pending_total',0) == resource.data.pending_total - before.amount);
+    }
     function validOrder(d) {
       return d.keys().hasAll(['id','ref','customer_id','channel','payment_mode','status','seller','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','stock_restored','notes','created_at'])
-        && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','status','seller','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','stock_restored','notes','created_at','reservation_id'])
-        && optionalText(d.get('reservation_id',null),100)
+        && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','status','seller','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','stock_restored','notes','created_at','reservation_id','pending_total','revision','tracking_numbers','collectible','payment_event'])
+        && optionalText(d.get('reservation_id',null),100) && validBalances(d) && count(d.get('revision',0)) && validTracking(d) && validCollectible(d)
         && filled(d.id,100) && filled(d.ref,100) && filled(d.customer_id,100)
-        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD']
+        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD','Split Payment','Pay later']
         && d.status in ['Confirmed','Paid','Shipped','Delivered','Cancelled','RTS']
         && filled(d.seller,200) && number(d.shipping_fee) && number(d.discount) && number(d.total)
         && number(d.verified_total) && d.verified_total <= d.total && text(d.tracking,100)
@@ -63,9 +95,9 @@ service cloud.firestore {
         && number(d.price) && d.freebie in [0,1] && text(d.get('note',''),500);
     }
     function validOrderSummary(d) {
-      return core(d,['id','ref','customer_id','channel','payment_mode','status','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','created_at'])
+      return d.keys().hasAll(['id','ref','customer_id','channel','payment_mode','status','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','created_at']) && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','status','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','created_at','tracking_numbers']) && validTracking(d)
         && filled(d.id,100) && filled(d.ref,100) && filled(d.customer_id,100)
-        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD']
+        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD','Split Payment','Pay later']
         && d.status in ['Confirmed','Paid','Shipped','Delivered','Cancelled','RTS']
         && number(d.shipping_fee) && number(d.discount) && number(d.total) && number(d.verified_total)
         && d.verified_total <= d.total && text(d.tracking,100) && text(d.courier,100)
@@ -73,9 +105,10 @@ service cloud.firestore {
     }
     function validReservation(d) {
       return d.keys().hasAll(['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','lines','status','reserved_until','notes','order_id','created_at'])
-        && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','down_payment','verified_total','lines','status','reserved_until','notes','order_id','created_at'])
+        && d.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','down_payment','verified_total','lines','status','reserved_until','notes','order_id','created_at','pending_total','revision','payment_event'])
+        && validBalances(d) && count(d.get('revision',0))
         && filled(d.id,100) && filled(d.ref,100) && filled(d.customer_id,100)
-        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD']
+        && d.channel in ['Live selling','Direct PM'] && d.payment_mode in ['GCash','Bank transfer','Cash','COD','Split Payment','Pay later']
         && filled(d.seller,200) && number(d.shipping_fee) && number(d.discount) && number(d.total)
         && number(d.get('down_payment',0)) && d.get('down_payment',0) <= d.total
         && number(d.get('verified_total',0)) && d.get('verified_total',0) <= d.get('down_payment',0)
@@ -104,7 +137,7 @@ service cloud.firestore {
     function validAttendance(d) { return d.keys().hasAll(['id','member_id','date','status','time_in','time_out','note','corrected','approved_by','created_at']) && d.keys().hasOnly(['id','member_id','date','status','time_in','time_out','note','corrected','approved_by','created_at','time_in_at','time_out_at','lunch_out_at','lunch_in_at']) && filled(d.id,250) && filled(d.member_id,200) && filled(d.date,20) && d.status in ['Present','Absent','Late','Leave','Rest day'] && optionalText(d.time_in,8) && optionalText(d.time_out,8) && optionalText(d.note,500) && d.corrected in [0,1] && optionalText(d.approved_by,200) && filled(d.created_at,40); }
     function validPayroll(d) { return d.keys().hasAll(['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','released_at','created_at']) && d.keys().hasOnly(['id','member_id','period_start','period_end','base','bonus','incentive','advance','deduction','net','released_at','created_at','other_amount','other_kind','other_note']) && number(d.get('other_amount',0)) && d.get('other_kind','None') in ['None','Addition','Deduction'] && text(d.get('other_note',''),500) && ((d.get('other_kind','None') == 'None' && d.get('other_amount',0) == 0) || (d.get('other_kind','None') in ['Addition','Deduction'] && d.get('other_amount',0) > 0 && filled(d.get('other_note',''),500))) && filled(d.id,100) && filled(d.member_id,200) && filled(d.period_start,20) && filled(d.period_end,20) && number(d.base) && number(d.bonus) && number(d.incentive) && number(d.advance) && number(d.deduction) && number(d.net) && optionalText(d.released_at,40) && filled(d.created_at,40); }
     function validReturn(d) { return core(d,['id','order_id','kind','reason','amount','shipping_cost','status','inventory_restored','evidence_key','note','approved_by','created_at']) && filled(d.id,100) && filled(d.order_id,100) && d.kind in ['Refund','Return','RTS','Replacement'] && filled(d.reason,500) && number(d.amount) && number(d.shipping_cost) && d.status in ['Pending','Approved','Rejected'] && d.inventory_restored in [0,1] && optionalText(d.evidence_key,200) && text(d.note,1000) && optionalText(d.approved_by,200) && filled(d.created_at,40); }
-    function validConcern(d) { return core(d,['id','customer_id','order_id','description','status','created_at']) && filled(d.id,100) && optionalText(d.customer_id,100) && optionalText(d.order_id,100) && filled(d.description,1000) && d.status in ['Open','Resolved'] && filled(d.created_at,40); }
+    function validConcern(d) { return d.keys().hasAll(['id','customer_id','order_id','description','status','created_at']) && d.keys().hasOnly(['id','customer_id','order_id','description','status','created_at','facebook_name']) && text(d.get('facebook_name',''),250) && filled(d.id,100) && optionalText(d.customer_id,100) && optionalText(d.order_id,100) && filled(d.description,1000) && d.status in ['Open','Resolved'] && filled(d.created_at,40); }
     function validAudit(d) { return core(d,['id','actor','action','target','detail','created_at']) && filled(d.id,100) && d.actor == email() && filled(d.action,80) && filled(d.target,250) && text(d.detail,500) && filled(d.created_at,40); }
     function validSetting(d) { return core(d,['key','value']) && d.key in ['invoice_template','demo_seed_state'] && text(d.value,3000); }
 
@@ -118,7 +151,7 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if staff() && can('inventory-read',['Admin','Live Seller','Warehouse','Accounting','Client Viewer']);
       allow create: if owner() && validProduct(request.resource.data) && request.resource.data.id == productId;
-      allow update: if (can('inventory',['Warehouse']) || can('orders',['Admin','Live Seller'])) && validProduct(request.resource.data) && immutable(request.resource.data,['id','code','name','category','supplier','price','incoming','low_at','is_freebie','created_at']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']);
+      allow update: if (can('inventory',['Warehouse']) || can('orders',['Admin','Live Seller'])) && count(request.resource.data.stock) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']);
       allow delete: if owner();
     }
     match /product_costs/{productId} {
@@ -142,10 +175,30 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow read: if can('orders-read',['Admin','Warehouse','Accounting']) || (hasRole(['Live Seller']) && resource.data.seller == email());
       allow create: if can('orders',['Admin','Live Seller']) && validOrder(request.resource.data) && request.resource.data.id == orderId && ((request.resource.data.status == 'Confirmed' && request.resource.data.verified_total == 0 && !request.resource.data.keys().hasAny(['reservation_id'])) || validReservedOrder(request.resource.data,orderId) || (owner() && orderId.matches('^demo-.*'))) && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
-      allow update: if validOrder(request.resource.data) && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','notes','created_at','reservation_id']) && (
-        (can('orders',['Admin','Live Seller']) && request.resource.data.verified_total == resource.data.verified_total && !(resource.data.status in ['Cancelled','RTS'])) ||
-        (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total','status']) && request.resource.data.verified_total >= resource.data.verified_total && request.resource.data.verified_total <= resource.data.total) ||
-        (owner() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock_restored']) && resource.data.stock_restored == 0 && request.resource.data.stock_restored == 1)
+      allow get: if can('orders',['Admin','Live Seller']) && !exists(/databases/$(database)/documents/orders/$(orderId));
+      allow update: if (
+        (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total','pending_total','status','payment_event'])
+          && number(request.resource.data.verified_total) && request.resource.data.verified_total >= resource.data.verified_total
+          && validBalances(request.resource.data) && request.resource.data.verified_total <= resource.data.total
+          && (request.resource.data.status == resource.data.status || (resource.data.status == 'Confirmed' && request.resource.data.status == 'Paid' && request.resource.data.verified_total >= resource.data.total)))
+        || (can('orders',['Admin','Live Seller']) && (owner() || role() != 'Live Seller' || resource.data.seller == email()) && !(resource.data.status in ['Cancelled','RTS']) && (
+          (resource.data.status in ['Confirmed','Paid']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customer_id','channel','shipping_fee','discount','total','notes','revision','pending_total','status','collectible'])
+            && request.resource.data.get('revision',0) == resource.data.get('revision',0) + 1
+            && filled(request.resource.data.customer_id,100) && request.resource.data.channel in ['Live selling','Direct PM']
+            && number(request.resource.data.shipping_fee) && number(request.resource.data.discount) && number(request.resource.data.total) && text(request.resource.data.notes,1000)
+            && validBalances(request.resource.data) && validCollectible(request.resource.data)
+            && (!resource.data.keys().hasAny(['pending_total']) || request.resource.data.get('pending_total',0) == resource.data.pending_total)
+            && (request.resource.data.status == resource.data.status || resource.data.status == 'Paid' && request.resource.data.status == 'Confirmed'))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','tracking','tracking_numbers','courier','shipped_at','delivered_at','stock_restored'])
+            && request.resource.data.status in ['Confirmed','Paid','Shipped','Delivered','Cancelled','RTS']
+            && text(request.resource.data.tracking,100) && validTracking(request.resource.data) && text(request.resource.data.courier,100)
+            && optionalText(request.resource.data.shipped_at,40) && optionalText(request.resource.data.delivered_at,40) && request.resource.data.stock_restored in [0,1]
+            && (request.resource.data.status != 'Paid' || request.resource.data.verified_total >= request.resource.data.total)
+            && (request.resource.data.status != 'Shipped' || filled(request.resource.data.tracking,100)))
+          || (resource.data.payment_mode == 'Pay later' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['collectible']) && validCollectible(request.resource.data))
+        ))
+        || (owner() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock_restored']) && resource.data.stock_restored == 0 && request.resource.data.stock_restored == 1)
       );
       allow delete: if owner();
     }
@@ -158,42 +211,42 @@ service cloud.firestore {
     }
     match /reservations/{reservationId} {
       allow read: if can('orders-read',['Admin','Warehouse','Accounting']) || (hasRole(['Live Seller']) && resource.data.seller == email());
+      allow get: if can('orders',['Admin','Live Seller']) && !exists(/databases/$(database)/documents/reservations/$(reservationId));
       allow create: if can('orders',['Admin','Live Seller']) && validReservation(request.resource.data)
         && request.resource.data.id == reservationId && request.resource.data.status == 'Held'
         && request.resource.data.get('verified_total',0) == 0
         && (request.resource.data.order_id == null || filled(request.resource.data.order_id,100))
         && (owner() || role() != 'Live Seller' || request.resource.data.seller == email());
-      allow update: if validReservation(request.resource.data) && resource.data.status == 'Held' && (
+      allow update: if validReservation(request.resource.data) && resource.data.status == 'Held' && immutable(request.resource.data,['id','ref','seller','created_at']) && request.resource.data.get('down_payment',0) == resource.data.get('down_payment',0) && (
         (can('orders',['Admin','Live Seller']) && (owner() || role() != 'Live Seller' || resource.data.seller == email())
-          && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','seller','shipping_fee','discount','total','down_payment','verified_total','lines','notes','created_at'])
-          && ((request.resource.data.status == resource.data.status && request.resource.data.order_id == resource.data.order_id
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reserved_until']))
-            || (request.resource.data.status in ['Confirmed','Cancelled'] && request.resource.data.reserved_until == resource.data.reserved_until
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','order_id'])
-              && (request.resource.data.status == 'Confirmed' && filled(request.resource.data.order_id,100)
-                || request.resource.data.status == 'Cancelled' && request.resource.data.order_id == resource.data.order_id && noReservationDeposit(resource.data)))))
-        || (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total'])
-          && request.resource.data.get('verified_total',0) > resource.data.get('verified_total',0)
-          && resource.data.order_id != null
-          && getAfter(/databases/$(database)/documents/payments/$(resource.data.order_id + '-initial')).data.status == 'Verified'
-          && getAfter(/databases/$(database)/documents/payments/$(resource.data.order_id + '-initial')).data.amount == request.resource.data.get('verified_total',0) - resource.data.get('verified_total',0)));
+          && request.resource.data.get('verified_total',0) == resource.data.get('verified_total',0)
+          && (!resource.data.keys().hasAny(['pending_total']) || request.resource.data.get('pending_total',0) == resource.data.pending_total)
+          && (request.resource.data.order_id == resource.data.order_id || resource.data.order_id == null && request.resource.data.order_id == 'reservation-' + reservationId)
+          && ((request.resource.data.status == 'Held' && request.resource.data.get('revision',0) == resource.data.get('revision',0) + 1)
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reserved_until'])
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','order_id'])
+              && (request.resource.data.status == 'Confirmed'
+                && getAfter(/databases/$(database)/documents/orders/$(request.resource.data.order_id)).data.reservation_id == reservationId
+                || request.resource.data.status == 'Cancelled' && noReservationDeposit(resource.data)))))
+        || (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified_total','pending_total','payment_event'])
+          && validReview(request.resource.data,resource.data.order_id)));
       allow delete: if owner();
     }
     function noReservationDeposit(r) {
-      return r.order_id == null || !exists(/databases/$(database)/documents/payments/$(r.order_id + '-initial'))
-        || get(/databases/$(database)/documents/payments/$(r.order_id + '-initial')).data.status == 'Rejected';
+      return r.get('verified_total',0) == 0 && r.get('pending_total',0) == 0 && (r.order_id == null || !exists(/databases/$(database)/documents/payments/$(r.order_id + '-initial'))
+        || get(/databases/$(database)/documents/payments/$(r.order_id + '-initial')).data.status == 'Rejected');
     }
     match /order_summaries/{orderId} {
       allow read: if can('orders-read',['Admin','Live Seller','Warehouse','Accounting','Client Viewer']);
-      allow create: if can('orders',['Admin','Live Seller']) && validOrderSummary(request.resource.data) && request.resource.data.id == orderId;
-      allow update: if (can('orders',['Admin','Live Seller']) || can('payments',['Admin','Accounting'])) && validOrderSummary(request.resource.data) && immutable(request.resource.data,['id','ref','customer_id','channel','payment_mode','shipping_fee','discount','total','created_at']);
+      allow create: if can('orders',['Admin','Live Seller']) && validOrderSummary(request.resource.data) && summaryMatches(request.resource.data) && request.resource.data.id == orderId;
+      allow update: if (can('orders',['Admin','Live Seller']) || can('payments',['Admin','Accounting'])) && summaryMatches(request.resource.data) && request.resource.data.keys().hasOnly(['id','ref','customer_id','channel','payment_mode','status','shipping_fee','discount','total','verified_total','tracking','courier','shipped_at','delivered_at','created_at','tracking_numbers']) && immutable(request.resource.data,['id','ref','created_at']);
       allow delete: if owner();
     }
     match /order_items/{itemId} {
       allow read: if can('orders-read',['Admin','Live Seller','Warehouse','Accounting','Client Viewer']);
       allow create: if can('orders',['Admin','Live Seller']) && validItem(request.resource.data) && request.resource.data.id == itemId;
-      allow update: if false;
-      allow delete: if owner();
+      allow update: if validItem(request.resource.data) && immutable(request.resource.data,['id','order_id','product_id']) && editableOrder(get(/databases/$(database)/documents/orders/$(resource.data.order_id)).data);
+      allow delete: if owner() || editableOrder(get(/databases/$(database)/documents/orders/$(resource.data.order_id)).data);
     }
     match /stock_moves/{moveId} {
       allow read: if can('inventory',['Warehouse']);
@@ -201,24 +254,29 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if owner();
     }
-    function validDownPayment(d) { let orderPath = /databases/$(database)/documents/orders/$(d.order_id); let o = getAfter(orderPath).data; return !exists(orderPath) && (o.payment_mode == 'COD' || d.method == o.payment_mode) && d.status == 'Pending' && d.amount <= o.total && d.verified_by == null && (d.id == d.order_id + '-initial' || (o.payment_mode == 'COD' && can('payments',['Admin','Accounting']))); }
+    function validDownPayment(d) { let orderPath = /databases/$(database)/documents/orders/$(d.order_id); let o = getAfter(orderPath).data; return !exists(orderPath) && (o.payment_mode in ['COD','Split Payment','Pay later'] || d.method == o.payment_mode) && d.status == 'Pending' && d.amount <= o.total && d.verified_by == null && (d.id.matches('^' + d.order_id + '-initial(-[1-4])?$') || (o.payment_mode == 'COD' && can('payments',['Admin','Accounting']))); }
     function validReservationDeposit(d) {
       let r = getAfter(/databases/$(database)/documents/reservations/$(d.get('reservation_id',''))).data;
       return filled(d.get('reservation_id',''),100) && r.status == 'Held' && r.order_id == d.order_id
-        && d.id == d.order_id + '-initial' && d.get('is_down_payment',0) == 1
-        && d.status == 'Pending' && d.verified_by == null && d.amount == r.get('down_payment',0)
-        && (r.payment_mode == 'COD' || d.method == r.payment_mode);
+        && d.id.matches('^' + d.order_id + '-initial(-[1-4])?$') && d.get('is_down_payment',0) == 1
+        && d.status == 'Pending' && d.verified_by == null && d.amount <= r.get('down_payment',0)
+        && (r.payment_mode in ['COD','Split Payment'] || d.method == r.payment_mode);
     }
     match /payments/{paymentId} {
       allow read: if can('payments',['Admin','Accounting','Live Seller']);
       allow create: if validPayment(request.resource.data) && request.resource.data.id == paymentId && request.resource.data.proof_key == null && ((request.resource.data.get('is_down_payment',0) == 0 && !request.resource.data.keys().hasAny(['reservation_id']) && can('payments',['Admin','Accounting']) && (request.resource.data.status == 'Pending' || (owner() && paymentId.matches('^demo-.*')))) || (request.resource.data.get('is_down_payment',0) == 1 && can('orders',['Admin','Live Seller']) && (validReservationDeposit(request.resource.data) || (!request.resource.data.keys().hasAny(['reservation_id']) && validDownPayment(request.resource.data)))));
-      allow update: if can('payments',['Admin','Accounting']) && validPayment(request.resource.data) && immutable(request.resource.data,['id','order_id','amount','method','reference','proof_key','created_at','is_down_payment','paid_at','reservation_id']) && resource.data.status == 'Pending' && request.resource.data.status in ['Verified','Rejected'] && request.resource.data.verified_by == email();
+      allow update: if can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','verified_by']) && resource.data.status == 'Pending' && request.resource.data.status in ['Verified','Rejected'] && request.resource.data.verified_by == email();
       allow delete: if owner();
     }
     match /cod/{codId} {
       allow read: if can('cod',['Admin','Accounting']);
       allow create: if can('orders',['Admin','Live Seller']) && validCod(request.resource.data) && request.resource.data.id == codId;
-      allow update: if validCod(request.resource.data) && immutable(request.resource.data,['id','order_id']) && ((can('cod',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['due_at','remarks','remitted_total'])) || (can('payments',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expected'])));
+      allow update: if (
+        (can('cod',['Admin','Accounting']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['due_at','remarks','remitted_total']) && validCod(request.resource.data))
+        || ((can('payments',['Admin','Accounting']) || editableOrder(get(/databases/$(database)/documents/orders/$(resource.data.order_id)).data))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expected']) && number(request.resource.data.expected)
+          && request.resource.data.expected >= resource.data.remitted_total)
+      );
       allow delete: if owner();
     }
     match /remittances/{remittanceId} {

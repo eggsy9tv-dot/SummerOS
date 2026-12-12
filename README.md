@@ -25,15 +25,43 @@ account and assigns the new one. A Client Viewer sees limited operational detail
 contact information, capital, or payroll. The owner can insert and clear a
 clearly labeled sample dataset in Settings.
 
-**Reservations** support advance orders even with zero available stock. Any
-available boxes are held immediately; missing boxes remain awaiting stock.
-Staff can set an ETA or mark the release date as pending and update it later.
-Before conversion to an order, missing boxes must be received into inventory;
-conversion deducts only those boxes and never deducts held boxes twice.
-Cancellation releases only boxes that were held. Optional down payments appear
-in Payments for review and carry into the converted order. Reservations stay
-outside sales until confirmed. Reservations with a pending or verified down
-payment must be converted and handled through the order refund flow.
+**Orders and reservations** share one payment history. Orders can be edited
+before shipment; only the difference in quantities is deducted or returned.
+Held reservations can be edited, including their products, quantities, customer,
+channel, charges, notes and ETA. Confirmation creates one linked order and
+carries all deposits across, including pending verification. Repeating a
+confirmation does not deduct stock or create sales a second time. Confirmed
+reservations display the current linked order and provide payment entry.
+
+Reservations allow zero-stock advance orders: available boxes are held now;
+missing boxes must be received before confirmation. Cancellation releases only
+held boxes. Reservations with payments must be confirmed and handled through
+the order refund/cancellation flow. Existing records without balance counters
+are adopted when edited or when payments are recorded/reviewed.
+
+**Split Payment** accepts up to five entries using Cash, GCash or Bank transfer.
+Each method is recorded once in Payments and awaits verification. Total paid
+and remaining balance use verified receipts; pending amounts are shown separately
+and reserve the balance against concurrent or duplicate encodings. A stable
+submission ID protects creation/payment retries after a lost network response.
+COD remittances remain separate and reduce outstanding courier collections.
+
+**Collectibles** lists Orders with the **Pay later** arrangement. Releasing boxes
+creates one sale and stock deduction, visible in both Orders and Collectibles.
+Release date, due date and remarks are editable. Payments use the existing
+Payments ledger; there is no second collection or duplicate sale. The tab
+shows customer, products/box quantities, total, paid, balance, methods and
+Unpaid/Partially Paid/Fully Paid/Overdue status, plus total outstanding balances.
+Cancelled/RTS orders are excluded. A fully paid account is never overdue.
+
+**Inventory and reporting**: Owner/Super Admin see live Total Inventory Cost
+(available stock × capital), profit per item and total potential profit.
+Incoming fields are removed from forms, tables and exports; the legacy stored
+field remains for compatibility. Performance groups boxes sold by sales channel
+and item code, excluding cancelled/RTS orders and freebies. Orders have date and
+status filters, and date sorting. Shipment entry accepts one distinct tracking
+number per box. Concerns use a standalone Facebook name and complaint field;
+older concern records remain readable.
 
 `andreaalexiscalope@gmail.com` is assigned **Super Admin**. Super Admin has the
 same business module and approval access as Owner, including capital, profit,
@@ -53,3 +81,11 @@ and remaining production review work.
 
 Run Firestore rules tests using an available Java runtime and
 `firebase emulators:exec --only firestore --project summeros-rules-test 'node tests/firestore-rules.mjs'`.
+
+## Revision checks
+
+Run `npm run test:unit`, `npx tsc --noEmit`, and `npm run build:firebase`.
+With Java 21+ installed, `npm run test:firestore` starts local Auth/Firestore
+emulators and runs the existing permissions/auth suite plus the commerce
+transaction regressions. No production records or login credentials are used.
+Deploy Hosting **and** Firestore rules together after these checks.

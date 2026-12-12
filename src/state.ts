@@ -35,7 +35,7 @@ function visibleQueries(m: Member): Record<string, Query> {
     use("items", "order_items");
     if (m.role !== "Client Viewer") available.reservations = m.role === "Live Seller" ? by("reservations", "seller", m.email) : c("reservations");
   }
-  if (can(m,"payments")) use("payments");
+  if (can(m,"payments") || m.role === "Live Seller") use("payments");
   if (can(m,"cod")) use("cod");
   if (can(m,"cod")) use("remittances");
   if (owner) use("expenses");
