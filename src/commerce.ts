@@ -24,7 +24,7 @@ export function paymentParts(body: CommerceRow) {
   if (!Array.isArray(entered) || entered.length>5) throw Error("Add between 1 and 5 payment methods.");
   const parts=entered.filter((p: CommerceRow)=>[p.amount,p.method,p.reference].some(v=>String(v??"").trim()!==""));
   if (split && !parts.length) throw Error("Add between 1 and 5 payment methods.");
-  return parts.map((p: CommerceRow) => ({amount:amount(p.amount),method:choice(p.method,paymentMethods,"payment method"),reference:str(p.reference,100),paid_at:paymentTimestamp(body.paymentDate,body.paymentTime)}));
+  return parts.map((p: CommerceRow) => ({amount:amount(p.amount),method:choice(p.method,paymentMethods,"payment method"),reference:str(p.reference,100),paid_at:paymentTimestamp(p.paymentDate??body.paymentDate,p.paymentTime??body.paymentTime)}));
 }
 export function requestedLines(body: CommerceRow) {
   if (!Array.isArray(body.lines)||!body.lines.length||body.lines.length>20) throw Error("Add between 1 and 20 products.");

@@ -23,6 +23,10 @@ assert.equal(paymentBalance({id:"o",total:1000,verified_total:1200}).remaining,0
 assert.equal(paymentBalance({id:"o",total:1000,verified_total:800},[],300).overpayment,100);
 assert.equal(paymentParts({paymentMode:"Split Payment",paymentDate:"2026-01-01",paymentTime:"12:00",paymentParts:[{amount:400,method:"GCash"},{amount:4898,method:"GCash"},{amount:"",method:"",reference:""}]}).length,2);
 assert.throws(()=>paymentParts({paymentMode:"Split Payment",paymentDate:"2026-01-01",paymentTime:"12:00",paymentParts:[{amount:"",method:"GCash"}]}),/valid amount/);
+const datedParts=paymentParts({paymentMode:"Split Payment",paymentParts:[{amount:400,method:"GCash",paymentDate:"2026-01-01",paymentTime:"09:15"},{amount:4898,method:"GCash",paymentDate:"2026-01-02",paymentTime:"18:45"},{amount:"",method:"",paymentDate:"2026-01-03",paymentTime:"12:00"}]});
+assert.deepEqual(datedParts.map(p=>p.paid_at),["2026-01-01T01:15:00.000Z","2026-01-02T10:45:00.000Z"]);
+assert.throws(()=>paymentParts({paymentMode:"Split Payment",paymentParts:[{amount:1,method:"Cash",paymentDate:"2099-01-01",paymentTime:"12:00"}]}),/future/);
+assert.throws(()=>paymentParts({paymentMode:"Split Payment",paymentDate:"2026-01-01",paymentTime:"12:00",paymentParts:[{amount:1,method:"Cash",paymentDate:"",paymentTime:"12:00"}]}),/required/);
 assert.equal(manilaDay("2026-12-11T17:00:00Z"),"2026-12-12");
 assert.throws(()=>trackingNumbers("A\nA"),/unique/);
 assert.deepEqual(trackingNumbers("A\nB\nC\nD"),["A","B","C","D"]);
@@ -96,8 +100,10 @@ try {
  await env.withSecurityRulesDisabled(ctx=>ctx.firestore().doc("products/ZERO").update({stock:2}));
  await act("reservationStatus",{reservationId:"advance-zero",status:"Confirmed"});assert.equal((await read("products","ZERO")).stock,0);
  // A split deposit confirmed while pending carries to one order, then verifies.
- await act("reservation",{...base,requestId:"split-reserve",paymentMode:"Split Payment",paymentParts:[{amount:100,method:"GCash"},{amount:150,method:"Cash"}]});
+ await act("reservation",{...base,requestId:"split-reserve",paymentMode:"Split Payment",paymentParts:[{amount:100,method:"GCash",paymentDate:"2026-01-01",paymentTime:"09:15"},{amount:150,method:"Cash",paymentDate:"2026-01-02",paymentTime:"18:45"}]});
  r=await read("reservations","split-reserve");
+ assert.equal((await read("payments",r.order_id+"-initial")).paid_at,"2026-01-01T01:15:00.000Z");
+ assert.equal((await read("payments",r.order_id+"-initial-1")).paid_at,"2026-01-02T10:45:00.000Z");
  await act("verifyPayment",{paymentId:r.order_id+"-initial",verified:true});
  await act("reservationStatus",{reservationId:r.id,status:"Confirmed"});
  await act("verifyPayment",{paymentId:r.order_id+"-initial-1",verified:true});
@@ -107,7 +113,9 @@ try {
  await act("order",{...base,requestId:"collect-one",paymentMode:"Pay later",initialAmount:0,lines:[{productId:"OTHER",quantity:1}],releasedAt:"2026-12-01",dueAt:"2026-12-10",remarks:"Pay later"});
  o=await read("orders","collect-one");assert.equal(o.total,400);assert.equal((await read("products","OTHER")).stock,before-1);
  assert.equal(paymentBalance(o,[],0,"2026-12-12").status,"Overdue");
- await act("payment",{...base,requestId:"collect-part",orderId:o.id,splitPayment:true,paymentParts:[{amount:100,method:"GCash"},{amount:300,method:"Cash"}]});
+ await act("payment",{...base,requestId:"collect-part",orderId:o.id,splitPayment:true,paymentParts:[{amount:100,method:"GCash",paymentDate:"2026-01-03",paymentTime:"07:00"},{amount:300,method:"Cash",paymentDate:"2026-01-04",paymentTime:"15:30"}]});
+ assert.equal((await read("payments","collect-part-0")).paid_at,"2026-01-02T23:00:00.000Z");
+ assert.equal((await read("payments","collect-part-1")).paid_at,"2026-01-04T07:30:00.000Z");
  await act("verifyPayment",{paymentId:"collect-part-0",verified:true});
  await act("verifyPayment",{paymentId:"collect-part-1",verified:true});
  o=await read("orders",o.id);assert.equal(paymentBalance(o).status,"Fully Paid");assert.equal((await read("products","OTHER")).stock,before-1);
