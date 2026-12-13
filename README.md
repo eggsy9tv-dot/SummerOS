@@ -42,7 +42,7 @@ are adopted when edited or when payments are recorded/reviewed.
 **Split Payment** accepts up to five entries using Cash, GCash or Bank transfer.
 Each method is recorded once in Payments and awaits verification. Total paid
 and remaining balance use verified receipts; pending amounts are shown separately
-and reserve the balance against concurrent or duplicate encodings. A stable
+and reduce the displayed balance available to encode. Excess receipts remain allowed. A stable
 submission ID protects creation/payment retries after a lost network response.
 COD remittances remain separate and reduce outstanding courier collections.
 
@@ -92,3 +92,9 @@ With Java 21+ installed, `npm run test:firestore` starts local Auth/Firestore
 emulators and runs the existing permissions/auth suite plus the commerce
 transaction regressions. No production records or login credentials are used.
 Deploy Hosting **and** Firestore rules together after these checks.
+
+### Payment corrections and excess receipts
+
+Payments can exceed the order balance, including initial/split payments and reservation deposits. The full receipt is retained; remaining balance is floored at zero and the excess is shown as an overpayment. Actual cash received includes the receipt; sales and profit continue to use the order total. Overpayments are informational until the business records any refund separately; they are not automatically transferred to another order or returned.
+
+Users with Payments access can edit an existing payment amount, method, reference and receipt date/time. A reason is required. Status stays Pending, Verified or Rejected; a verified correction updates the existing order/reservation counters and summary immediately. Each correction logs original/new values and the editor. Revision checks reject stale edits; request IDs make retries idempotent. No new sale, receipt or inventory movement is created by an edit. COD expectations are floored at prior settlements and never become negative. Fully blank split rows are ignored, while partially entered rows still require valid payment details.

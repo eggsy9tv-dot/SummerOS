@@ -20,8 +20,10 @@ export function paymentTimestamp(dateValue: unknown, timeValue: unknown) {
 }
 export function paymentParts(body: CommerceRow) {
   const split=body.paymentMode==="Split Payment" || body.splitPayment;
-  const parts=split ? body.paymentParts : Number(body.initialAmount)>0 ? [{amount:body.initialAmount,method:paymentMethods.includes(body.paymentMode)?body.paymentMode:body.initialMethod,reference:body.initialReference}] : [];
-  if (!Array.isArray(parts) || parts.length>5 || (split && !parts.length)) throw Error("Add between 1 and 5 payment methods.");
+  const entered=split ? body.paymentParts : Number(body.initialAmount)>0 ? [{amount:body.initialAmount,method:paymentMethods.includes(body.paymentMode)?body.paymentMode:body.initialMethod,reference:body.initialReference}] : [];
+  if (!Array.isArray(entered) || entered.length>5) throw Error("Add between 1 and 5 payment methods.");
+  const parts=entered.filter((p: CommerceRow)=>[p.amount,p.method,p.reference].some(v=>String(v??"").trim()!==""));
+  if (split && !parts.length) throw Error("Add between 1 and 5 payment methods.");
   return parts.map((p: CommerceRow) => ({amount:amount(p.amount),method:choice(p.method,paymentMethods,"payment method"),reference:str(p.reference,100),paid_at:paymentTimestamp(body.paymentDate,body.paymentTime)}));
 }
 export function requestedLines(body: CommerceRow) {
@@ -47,7 +49,9 @@ export function paymentBalance(o: CommerceRow, payments: CommerceRow[] = [], set
   const pending=money(o.pending_total ?? payments.filter(p=>p.order_id===(o.order_id||o.id)&&p.status==="Pending").reduce((s,p)=>s+Number(p.amount),0));
   const remaining=money(Math.max(0,Number(o.total||0)-verified));
   const status=remaining<=0?"Fully Paid":o.collectible?.due_at&&o.collectible.due_at<day?"Overdue":verified>0?"Partially Paid":"Unpaid";
-  return {paid:verified,pending,remaining,available:money(Math.max(0,remaining-pending)),status};
+  const overpayment=money(Math.max(0,verified-Number(o.total||0)));
+  const projectedOverpayment=money(Math.max(0,verified+pending-Number(o.total||0)));
+  return {paid:verified,pending,remaining,overpayment,projectedOverpayment,available:money(Math.max(0,remaining-pending)),status};
 }
 export function trackingNumbers(value: unknown) {
   const list=(Array.isArray(value)?value:String(value||"").split(/\r?\n/)).map(v=>String(v).trim()).filter(Boolean);

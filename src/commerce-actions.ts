@@ -2,7 +2,7 @@ import { collection, doc, getDoc, getDocs, query, where, runTransaction, type Fi
 import { amount, choice, money, required, str, type Member } from "./permissions";
 import { isActiveOrder, paymentModes, paymentParts, paymentTimestamp, requestedLines, trackingNumbers, validDate, type CommerceRow as Row } from "./commerce";
 
-export const commerceActions = new Set(["order","editOrder","reservation","editReservation","reservationStatus","orderStatus","payment","verifyPayment","collectibleDetails"]);
+export const commerceActions = new Set(["order","editOrder","reservation","editReservation","reservationStatus","orderStatus","payment","editPayment","verifyPayment","collectibleDetails"]);
 const uuid=()=>crypto.randomUUID();
 export const summary=(o:Row)=>Object.fromEntries(["id","ref","customer_id","channel","payment_mode","status","shipping_fee","discount","total","verified_total","tracking","courier","shipped_at","delivered_at","created_at","tracking_numbers"].filter(k=>k in o).map(k=>[k,o[k]]));
 
@@ -58,8 +58,7 @@ export async function commerceAct(db: Firestore, m: Member, action: string, body
       const shipping=amount(body.shippingFee,true), discount=amount(body.discount,true);
       const total=money(prepared.reduce((s,p)=>s+p.price*p.quantity,0)+shipping-discount);
       const pending=old?money(old.pending_total??legacyPending):initial;
-      if(total<0||total<money(Number(old?.verified_total||0)+pending+Number(cod?.data()?.remitted_total||0)))throw Error("The total cannot be less than existing payments, pending payments or COD settlements.");
-      if(initial>total)throw Error("Payments exceed the total.");
+      if(total<0)throw Error("The total cannot be negative.");
       if(!editing&&!reserved&&total>0&&initial<=0&&!['COD','Pay later'].includes(mode))throw Error("Record a full or partial payment before creating this order.");
       const adjustments=pids.map((pid,i)=>{
         if(!snaps[i].exists())throw Error("Product no longer exists.");
@@ -89,7 +88,7 @@ export async function commerceAct(db: Firestore, m: Member, action: string, body
         tx.set(ref("order_summaries",key),summary(record));
         oldItems.forEach(d=>{if(!prepared.some(p=>p.product_id===d.data().product_id))tx.delete(d.ref)});
         prepared.forEach(p=>{const existing=oldItems.find(d=>d.data().product_id===p.product_id),id=existing?.id||uuid();tx.set(ref("order_items",id),{id,order_id:key,...p})});
-        if(mode==="COD")tx.set(ref("cod",key),{id:key,order_id:key,expected:money(total-Number(record.verified_total)),remitted_total:cod?.data()?.remitted_total||0,due_at:cod?.data()?.due_at||null,remarks:cod?.data()?.remarks||""});
+        if(mode==="COD")tx.set(ref("cod",key),{id:key,order_id:key,expected:money(Math.max(Number(cod?.data()?.remitted_total||0),total-Number(record.verified_total))),remitted_total:cod?.data()?.remitted_total||0,due_at:cod?.data()?.due_at||null,remarks:cod?.data()?.remarks||""});
       }
       adjustments.forEach(({pid,snap,delta})=>{if(!delta)return;tx.update(snap.ref,{stock:Number(snap.data()!.stock)+delta});const id=uuid();tx.set(ref("stock_moves",id),{id,product_id:pid,quantity:delta,kind:editing?"Edit allocation":reserved?"Reservation":"Order",reference:recordRef,note:editing?"Stock difference only":"",actor,created_at:t})});
       paymentRows(reserved?record.order_id:key,parts,true,reserved?key:undefined).forEach(p=>tx.set(ref("payments",p.id),p));
@@ -121,7 +120,7 @@ export async function commerceAct(db: Firestore, m: Member, action: string, body
         if(old.payment_mode==="Pay later")throw Error("Choose a payment arrangement for this reservation before confirming.");
         tx.set(ref("orders",orderId),record);tx.set(ref("order_summaries",orderId),summary(record));
         old.lines.forEach((l:Row)=>{const id=uuid();const line={...l};delete line.allocated_quantity;tx.set(ref("order_items",id),{id,order_id:orderId,...line})});
-        if(old.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:money(old.total-(old.verified_total||0)),remitted_total:0,due_at:null,remarks:""});
+        if(old.payment_mode==="COD")tx.set(ref("cod",orderId),{id:orderId,order_id:orderId,expected:money(Math.max(0,old.total-(old.verified_total||0))),remitted_total:0,due_at:null,remarks:""});
       }
       products.forEach((p,i)=>{if(!deltas[i])return;tx.update(p.ref,{stock:Number(p.data()!.stock)+deltas[i]});const id=uuid();tx.set(ref("stock_moves",id),{id,product_id:old.lines[i].product_id,quantity:deltas[i],kind:status==="Cancelled"?"Reservation cancelled":"Advance order",reference:old.ref,note:status==="Cancelled"?"Held boxes released":"Only unallocated boxes deducted",actor,created_at:t})});
       tx.update(r.ref,{status,order_id:orderId});log(tx,"reservation."+status.toLowerCase(),old.ref);
@@ -139,11 +138,47 @@ export async function commerceAct(db: Firestore, m: Member, action: string, body
       const o=await tx.get(ref("orders",orderId)),marker=await tx.get(ref("payments",requestId+"-0"));
       if(marker.exists()){if(marker.data().order_id!==orderId)throw Error("Request already used.");return {ok:true};}
       if(!o.exists()||!isActiveOrder(o.data()))throw Error("Choose an active order.");
-      const old=o.data(),cod=old.payment_mode==="COD"?await tx.get(ref("cod",orderId)):null;
+      const old=o.data();
       const pending=money(old.pending_total??legacy);
-      if(money(Number(old.verified_total)+pending+Number(cod?.data()?.remitted_total||0)+total)>old.total)throw Error("Payment exceeds the remaining balance after pending payments.");
       tx.update(o.ref,{pending_total:money(pending+total)});
       paymentRows(orderId,parts,false).forEach(p=>tx.set(ref("payments",p.id),p));log(tx,"payment.recorded",orderId);
+      return {ok:true};
+    });
+  }
+
+  if(action==="editPayment") {
+    const paymentId=required(body.paymentId,"Payment",100), requestId=required(body.requestId,"Request ID",100);
+    const changes={amount:amount(body.amount),method:choice(body.method,["GCash","Bank transfer","Cash"],"method"),reference:str(body.reference,100),paid_at:paymentTimestamp(body.paymentDate,body.paymentTime)};
+    const reason=required(body.reason,"Reason for editing",500);
+    const before=(await getDoc(ref("payments",paymentId))).data();
+    const legacy=before?await pendingFor(before.order_id):0;
+    return runTransaction(db,async tx=>{
+      const p=await tx.get(ref("payments",paymentId));
+      if(!p.exists())throw Error("Payment not found.");
+      const oldPayment=p.data();
+      if(oldPayment.edit_request_id===requestId)return {ok:true};
+      if(Number(oldPayment.revision||0)!==Number(body.revision||0))throw Error("This payment changed. Close the form and reopen it before saving.");
+      const o=await tx.get(ref("orders",oldPayment.order_id));
+      const r=!o.exists()&&oldPayment.reservation_id?await tx.get(ref("reservations",oldPayment.reservation_id)):null;
+      const old=o.exists()?o.data():r?.data();
+      if(!old||!o.exists()&&old.status!=="Held")throw Error("The payment's order or held reservation was not found.");
+      const cod=o.exists()&&old.payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
+      const delta=money(changes.amount-Number(oldPayment.amount));
+      const verified=money(Number(old.verified_total||0)+(oldPayment.status==="Verified"?delta:0));
+      const pending=money(Number(old.pending_total??legacy)+(oldPayment.status==="Pending"?delta:0));
+      if(verified<0||pending<0)throw Error("Payment totals need review before this correction can be saved.");
+      const fields={verified_total:verified,pending_total:pending,payment_event:paymentId};
+      const updated={...changes,revision:Number(oldPayment.revision||0)+1,edited_at:t,edited_by:actor,edit_reason:reason,edit_request_id:requestId};
+      tx.update(p.ref,updated);
+      if(o.exists()) {
+        const status=old.payment_mode!=="COD"&&["Confirmed","Paid"].includes(old.status)?(verified>=old.total?"Paid":"Confirmed"):old.status;
+        tx.update(o.ref,{...fields,status});tx.update(ref("order_summaries",o.id),{verified_total:verified,status});
+        if(cod?.exists())tx.update(cod.ref,{expected:money(Math.max(Number(cod.data().remitted_total||0),old.total-verified))});
+      } else if(r) {
+        tx.update(r.ref,{...fields,...(oldPayment.is_down_payment===1?{down_payment:money(Number(old.down_payment||0)+delta)}:{})});
+      }
+      const pick=(v:Row)=>Object.fromEntries(["amount","method","reference","paid_at","status"].map(k=>[k,v[k]??null]));
+      log(tx,"payment.edited",paymentId,JSON.stringify({reason,before:pick(oldPayment),after:pick({...oldPayment,...changes})}));
       return {ok:true};
     });
   }
@@ -163,14 +198,13 @@ export async function commerceAct(db: Firestore, m: Member, action: string, body
       if(!old||o.exists()&&!isActiveOrder(old)&&body.verified||!o.exists()&&old.status!=="Held")throw Error("Choose an active order or held reservation.");
       const cod=o.exists()&&old.payment_mode==="COD"?await tx.get(ref("cod",o.id)):null;
       const verified=money(Number(old.verified_total||0)+(body.verified?payment.amount:0));
-      if(money(verified+Number(cod?.data()?.remitted_total||0))>old.total)throw Error("Verified payments and COD settlements exceed the total.");
       const pending=money(Math.max(0,Number(old.pending_total??legacy)-payment.amount));
       const fields={verified_total:verified,payment_event:p.id,pending_total:pending};
       tx.update(p.ref,{status:next,verified_by:actor});
       if(o.exists()) {
         const status=next==="Verified"&&old.payment_mode!=="COD"&&old.status==="Confirmed"&&verified>=old.total?"Paid":old.status;
         tx.update(o.ref,{...fields,status});tx.update(ref("order_summaries",o.id),{verified_total:verified,status});
-        if(cod?.exists()&&body.verified)tx.update(cod.ref,{expected:money(old.total-verified)});
+        if(cod?.exists()&&body.verified)tx.update(cod.ref,{expected:money(Math.max(Number(cod.data().remitted_total||0),old.total-verified))});
       } else if(r)tx.update(r.ref,fields);
       log(tx,"payment.reviewed",p.id,next);return {ok:true};
     });

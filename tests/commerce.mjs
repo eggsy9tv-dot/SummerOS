@@ -17,6 +17,12 @@ assert.equal(paymentBalance({id:"o",total:1000,verified_total:200,collectible:{d
 assert.equal(paymentBalance({id:"o",total:1000,verified_total:1000,collectible:{due_at:"2026-01-01"}},[],0,"2026-01-02").status,"Fully Paid");
 assert.equal(paymentBalance({id:"o",total:1000,verified_total:200,collectible:{due_at:"2026-01-02"}},[],0,"2026-01-02").status,"Partially Paid");
 assert.equal(paymentBalance({id:"o",total:1000},[{order_id:"o",status:"Pending",amount:300}]).available,700);
+assert.equal(paymentBalance({id:"o",total:1000,verified_total:1200,pending_total:50}).overpayment,200);
+assert.equal(paymentBalance({id:"o",total:1000,verified_total:1200,pending_total:50}).projectedOverpayment,250);
+assert.equal(paymentBalance({id:"o",total:1000,verified_total:1200}).remaining,0);
+assert.equal(paymentBalance({id:"o",total:1000,verified_total:800},[],300).overpayment,100);
+assert.equal(paymentParts({paymentMode:"Split Payment",paymentDate:"2026-01-01",paymentTime:"12:00",paymentParts:[{amount:400,method:"GCash"},{amount:4898,method:"GCash"},{amount:"",method:"",reference:""}]}).length,2);
+assert.throws(()=>paymentParts({paymentMode:"Split Payment",paymentDate:"2026-01-01",paymentTime:"12:00",paymentParts:[{amount:"",method:"GCash"}]}),/valid amount/);
 assert.equal(manilaDay("2026-12-11T17:00:00Z"),"2026-12-12");
 assert.throws(()=>trackingNumbers("A\nA"),/unique/);
 assert.deepEqual(trackingNumbers("A\nB\nC\nD"),["A","B","C","D"]);
@@ -64,7 +70,8 @@ try {
  await act("payment",{...base,orderId:o.id,requestId:"balance-payment",amount:300,method:"Cash"});
  await act("payment",{...base,orderId:o.id,requestId:"balance-payment",amount:300,method:"Cash"});
  assert.equal((await rows("payments")).length,2);
- await assert.rejects(act("payment",{...base,orderId:o.id,requestId:"overpay",amount:1,method:"Cash"}),/exceeds/);
+ await act("payment",{...base,orderId:o.id,requestId:"overpay",amount:1,method:"Cash"});
+ await act("verifyPayment",{paymentId:"overpay-0",verified:false});
  await act("verifyPayment",{paymentId:"balance-payment-0",verified:true});
  await act("verifyPayment",{paymentId:"balance-payment-0",verified:true});
  o=await read("orders",o.id);assert.equal(o.verified_total,500);assert.equal(o.status,"Paid");
@@ -74,12 +81,15 @@ try {
  await act("editOrder",{...base,orderId:o.id,revision:o.revision,lines:[{productId:"OTHER",quantity:2}]});
  o=await read("orders",o.id);assert.equal(o.total,800);assert.equal((await read("products","KIDS")).stock,10);assert.equal((await read("products","OTHER")).stock,8);
  assert.equal((await rows("order_items")).filter(i=>i.order_id===o.id).length,1);
- await assert.rejects(act("editOrder",{...base,orderId:o.id,revision:o.revision,lines:[{productId:"OTHER",quantity:1}]}),/less than existing/);
- // Two users concurrently encoding amounts cannot reserve the same balance.
+ await act("editOrder",{...base,orderId:o.id,revision:o.revision,lines:[{productId:"OTHER",quantity:1}]});
+ o=await read("orders",o.id);assert.equal(paymentBalance(o).overpayment,100);
+ await act("editOrder",{...base,orderId:o.id,revision:o.revision,lines:[{productId:"OTHER",quantity:2}]});
+ o=await read("orders",o.id);
+ // Concurrent receipts both persist, even if their sum exceeds the balance.
  const results=await Promise.allSettled(["race-a","race-b"].map(requestId=>act("payment",{...base,orderId:o.id,requestId,amount:200,method:"Cash"})));
- assert.equal(results.filter(r=>r.status==="fulfilled").length,1);
- const winning=results[0].status==="fulfilled"?"race-a-0":"race-b-0";
- await act("verifyPayment",{paymentId:winning,verified:false});assert.equal((await read("orders",o.id)).pending_total,0);
+ assert.equal(results.filter(r=>r.status==="fulfilled").length,2);
+ assert.equal((await read("orders",o.id)).pending_total,400);
+ for(const paymentId of ["race-a-0","race-b-0"])await act("verifyPayment",{paymentId,verified:false});assert.equal((await read("orders",o.id)).pending_total,0);
  // Advance reservations hold only available boxes. Confirmation is all-or-nothing.
  await act("reservation",{...base,requestId:"advance-zero",initialAmount:0,lines:[{productId:"ZERO",quantity:2}]});
  await assert.rejects(act("reservationStatus",{reservationId:"advance-zero",status:"Confirmed"}),/Awaiting stock/);
@@ -103,6 +113,60 @@ try {
  o=await read("orders",o.id);assert.equal(paymentBalance(o).status,"Fully Paid");assert.equal((await read("products","OTHER")).stock,before-1);
  await act("collectibleDetails",{orderId:o.id,releasedAt:"2026-12-01",dueAt:"2026-12-20",remarks:"Settled"});
  assert.equal((await read("orders",o.id)).collectible.remarks,"Settled");
+ // Overpayments are real receipts. Corrections change one existing row and
+ // transactionally apply only its delta, including retries and stale editors.
+ const receiptCount=(await rows("payments")).length,stockAtPayment=(await read("products","OTHER")).stock;
+ await act("payment",{...base,requestId:"extra-receipt",orderId:o.id,amount:50.25,method:"Cash"});
+ await act("verifyPayment",{paymentId:"extra-receipt-0",verified:true});
+ o=await read("orders",o.id);assert.equal(o.verified_total,450.25);assert.equal(paymentBalance(o).overpayment,50.25);assert.equal(paymentBalance(o).remaining,0);
+ const correction={...base,paymentId:"collect-part-1",requestId:"correct-receipt",revision:0,amount:350.50,method:"Bank transfer",reference:"corrected reference",reason:"Correct receipt amount and method"};
+ await act("editPayment",correction);await act("editPayment",correction);
+ o=await read("orders",o.id);assert.equal(o.verified_total,500.75);assert.equal(o.status,"Paid");assert.equal(paymentBalance(o).overpayment,100.75);
+ assert.equal((await read("order_summaries",o.id)).verified_total,500.75);
+ let receipt=await read("payments","collect-part-1");assert.equal(receipt.method,"Bank transfer");assert.equal(receipt.status,"Verified");assert.equal(receipt.revision,1);
+ assert.equal((await rows("payments")).length,receiptCount+1);assert.equal((await read("products","OTHER")).stock,stockAtPayment);
+ await assert.rejects(act("editPayment",{...correction,requestId:"stale-edit",amount:1}),/changed/);
+ await act("editPayment",{...correction,requestId:"lower-receipt",revision:1,amount:50});
+ o=await read("orders",o.id);assert.equal(o.verified_total,200.25);assert.equal(o.status,"Confirmed");assert.equal(paymentBalance(o).remaining,199.75);
+ let auditRows=[];await env.withSecurityRulesDisabled(async ctx=>{auditRows=(await ctx.firestore().collection("audit").get()).docs.map(d=>d.data())});
+ assert.ok(auditRows.some(a=>a.action==="payment.edited"&&JSON.parse(a.detail).before.amount===300));
+ // Editing a pending receipt changes pending only; rejecting and editing it
+ // again cannot turn it into a second paid receipt.
+ await act("payment",{...base,requestId:"pending-edit",orderId:o.id,amount:300,method:"GCash"});
+ await act("editPayment",{...base,paymentId:"pending-edit-0",requestId:"pending-correct",amount:325,method:"Cash",reason:"Correct pending receipt"});
+ o=await read("orders",o.id);assert.equal(o.pending_total,325);assert.equal(o.verified_total,200.25);
+ await act("verifyPayment",{paymentId:"pending-edit-0",verified:false});
+ await act("editPayment",{...base,paymentId:"pending-edit-0",requestId:"rejected-correct",revision:1,amount:350,method:"Cash",reason:"Correct rejected record"});
+ assert.equal((await read("orders",o.id)).pending_total,0);assert.equal((await read("orders",o.id)).verified_total,200.25);
+ // A held deposit may exceed its total and be corrected before conversion.
+ await act("reservation",{...base,requestId:"over-deposit",initialAmount:1200});
+ r=await read("reservations","over-deposit");
+ await act("editPayment",{...base,paymentId:r.order_id+"-initial",requestId:"deposit-correct",amount:1400,method:"Cash",reason:"Actual deposit received"});
+ r=await read("reservations",r.id);assert.equal(r.down_payment,1400);assert.equal(r.pending_total,1400);
+ await act("verifyPayment",{paymentId:r.order_id+"-initial",verified:true});
+ await act("editPayment",{...base,paymentId:r.order_id+"-initial",requestId:"deposit-verified-correct",revision:1,amount:1300,method:"Cash",reason:"Verified receipt correction"});
+ r=await read("reservations",r.id);assert.equal(r.verified_total,1300);assert.equal(r.down_payment,1300);
+ await act("reservationStatus",{reservationId:r.id,status:"Confirmed"});
+ assert.equal(paymentBalance(await read("orders",r.order_id)).overpayment,300);
+ // Creation also accepts excess receipts, including split payments.
+ await act("order",{...base,requestId:"initial-over",initialAmount:1100});
+ await act("verifyPayment",{paymentId:"initial-over-initial",verified:true});
+ assert.equal(paymentBalance(await read("orders","initial-over")).overpayment,100);
+ // Existing COD settlements remain represented when a corrected direct payment
+ // brings total receipts beyond the sale. Expected courier balance never goes negative.
+ await env.withSecurityRulesDisabled(async ctx=>{
+  const f=ctx.firestore(),c={...o,id:"cod-edit",ref:"COD-EDIT",payment_mode:"COD",total:1000,verified_total:100,pending_total:0};
+  const {summary}=await import("../work/commerce-tests/commerce-actions.js");
+  await f.doc("orders/cod-edit").set(c);await f.doc("order_summaries/cod-edit").set(summary(c));
+  await f.doc("cod/cod-edit").set({id:c.id,order_id:c.id,expected:900,remitted_total:300,due_at:null,remarks:""});
+  await f.doc("payments/cod-edit-payment").set({id:"cod-edit-payment",order_id:c.id,amount:100,method:"Cash",reference:"",status:"Verified",verified_by:email,proof_key:null,created_at:stamp});
+ });
+ await act("editPayment",{...base,paymentId:"cod-edit-payment",requestId:"cod-correct",amount:800,method:"Cash",reason:"Actual direct receipt"});
+ assert.equal((await read("cod","cod-edit")).expected,300);
+ assert.equal(paymentBalance(await read("orders","cod-edit"),[],300).overpayment,100);
+ // Rules deny an isolated ledger edit that would leave verified totals stale.
+ receipt=await read("payments","collect-part-1");
+ await assertFails(compat.doc("payments/"+receipt.id).update({amount:999,revision:receipt.revision+1,edited_by:email,edited_at:stamp,edit_reason:"Must update parent too",edit_request_id:"forged"}));
  // Four boxes can ship with four independent tracking numbers. Repeat RTS
  // handling restores stock once, and cancellation never repeats deductions.
  await act("order",{...base,requestId:"four-boxes",paymentMode:"COD",initialAmount:0,lines:[{productId:"OTHER",quantity:4}]});
@@ -141,11 +205,14 @@ try {
  // A seller may create, edit and confirm only their own reservations.
  const sellerEmail="seller@example.com",sellerDB=env.authenticatedContext(sellerEmail,{email:sellerEmail,email_verified:true}).firestore()._delegate;
  const seller={...member,id:sellerEmail,email:sellerEmail,role:"Live Seller"};
- await commerceAct(sellerDB,seller,"reservation",{...base,requestId:"seller-res",initialAmount:0});
+ await commerceAct(sellerDB,seller,"reservation",{...base,requestId:"seller-res",initialAmount:0,lines:[{productId:"OTHER",quantity:1}]});
  await commerceAct(sellerDB,seller,"reservationStatus",{reservationId:"seller-res",status:"Confirmed"});
  await assert.rejects(commerceAct(sellerDB,seller,"editOrder",{...base,orderId:"collect-one",revision:1}));
+ await assert.rejects(commerceAct(sellerDB,seller,"editPayment",{...correction,requestId:"seller-correction",revision:2,amount:10}));
+ const accountingEmail="accountant@example.com",accountingDB=env.authenticatedContext(accountingEmail,{email:accountingEmail,email_verified:true}).firestore()._delegate;
+ await commerceAct(accountingDB,{...member,email:accountingEmail,id:accountingEmail,role:"Accounting"},"editPayment",{...correction,requestId:"accounting-correction",revision:2,amount:60});
  const viewer=env.authenticatedContext("viewer@example.com",{email:"viewer@example.com",email_verified:true}).firestore();
  await assertFails(viewer.doc("orders/collect-one").update({total:1}));
  await assertFails(compat.doc("order_summaries/collect-one").update({total:1}));
- console.log("Commerce transactions passed: reservation edits/conversion, idempotent retries, payment review, concurrent overpayment prevention, stock differences, split deposits, collectibles and role restrictions.");
+ console.log("Commerce transactions passed: reservation edits/conversion, idempotent retries, payment review, concurrent receipts, overpayment and audited payment corrections, stock differences, split deposits, collectibles and role restrictions.");
 } finally {await env.cleanup();}
