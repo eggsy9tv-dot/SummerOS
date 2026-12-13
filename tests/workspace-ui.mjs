@@ -111,6 +111,26 @@ try {
  assert.equal(tableRows().length,1);assert.ok(rowFor("SUM-COD"));assert.ok(document.activeElement===screen.getByPlaceholderText("Search order, courier or tracking"),"Search must keep focus while typing");
  console.log("UI: customer COD balance, secondary-tracking search and search focus passed.");
 
+ await mount();nav("Payments");
+ fireEvent.click(within(rowFor("300.00")).getByRole("button",{name:"Edit",exact:true}));
+ assert.equal(screen.getByLabelText("Amount received").value,"300");
+ fill("Amount received","1400");fill("Method","Bank transfer");fill("Payment reference","Correct receipt");fill("Reason for editing","Receipt amount corrected");
+ assert.ok(screen.getByText("Overpayment after correction").parentElement.textContent.includes(peso(100)));
+ fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"Save",exact:true}));
+ await waitFor(()=>assert.equal(harness.actions.length,1));await waitFor(()=>assert.equal(screen.queryByRole("dialog"),null));
+ assert.equal(harness.actions[0].action,"editPayment");assert.equal(harness.actions[0].body.paymentId,"additional");assert.equal(harness.actions[0].body.amount,"1400");assert.equal(harness.actions[0].body.revision,0);assert.ok(harness.actions[0].body.requestId);
+ harness.state={...harness.state,orders:harness.state.orders.map(o=>o.id==="RES"?{...o,verified_total:1600,status:"Paid"}:o),payments:harness.state.payments.map(p=>p.id==="additional"?{...p,amount:1400,method:"Bank transfer",revision:1,edited_at:stamp,edited_by:owner.email,edit_reason:"Receipt amount corrected"}:p)};
+ await React.act(async()=>harness.emit(harness.state));
+ assert.ok(screen.getByText("Verified overpayments").closest(".metric").textContent.includes(peso(100)));
+ nav("Orders");assert.ok(rowFor("SUM-RES").textContent.includes("Overpayment "+peso(100)));
+ fireEvent.click(within(rowFor("SUM-RES")).getByRole("button",{name:"Add payment",exact:true}));
+ fill("Amount received","50");fill("Method","Cash");
+ assert.ok(screen.getByText("Overpayment after verification").parentElement.textContent.includes(peso(150)));
+ fireEvent.click(screen.getByRole("checkbox",{name:"Split Payment"}));fill("Payment method 1","GCash");fill("Amount 1","50");
+ fireEvent.click(screen.getByRole("button",{name:"Add payment method"}));assert.equal(screen.getByLabelText("Payment method 2").required,false);assert.equal(screen.getByLabelText("Amount 2").required,false);
+ close();nav("Collectibles");assert.ok(within(rowFor("SUM-FULL")).getByRole("button",{name:"Update payment",exact:true}));
+ console.log("UI: payment editing and audit fields, live overpayment totals, zero-balance payment entry and unused split rows passed.");
+
  await mount("Super Admin");nav("Inventory");labels(["Capital","Profit"]);
  await mount("Client Viewer");assert.equal(screen.queryByRole("button",{name:"Dashboard",exact:true}),null);assert.equal(screen.queryByRole("button",{name:"Collectibles",exact:true}),null);nav("Inventory");assert.equal(screen.queryByRole("columnheader",{name:"Capital",exact:true}),null);assert.equal(screen.queryByRole("columnheader",{name:"Profit",exact:true}),null);
  console.log("UI: Owner/Super Admin financial access and Client Viewer restrictions passed.");

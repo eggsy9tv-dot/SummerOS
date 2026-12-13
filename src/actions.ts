@@ -35,7 +35,7 @@ export async function act(user: User, action: string, body: Row): Promise<{ok: t
   const owner = m.role === "Owner" || m.role === "Super Admin";
   const scoped: Record<string,string> = {
     product:"owner",stock:"inventory",customer:"customers",customerPin:"customers",restrict:"customers",order:"orders",editOrder:"orders",editReservation:"orders",collectibleDetails:"orders",orderStatus:"orders",reservation:"orders",reservationStatus:"orders",reservationEta:"orders",packed:"orders-read",
-    payment:"payments",verifyPayment:"payments",codUpdate:"cod",remittance:"cod",bulkRemittance:"cod",expense:"expenses",
+    payment:"payments",editPayment:"payments",verifyPayment:"payments",codUpdate:"cod",remittance:"cod",bulkRemittance:"cod",expense:"expenses",
     task:"owner",taskProgress:"tasks",taskReview:"owner",member:"owner",attendance:"attendance",attendanceCorrection:"owner",payroll:"payroll",releasePayroll:"payroll",
     return:"returns",approveReturn:"owner",concern:"concerns",concernStatus:"concerns",invoiceTemplate:"owner",
   };

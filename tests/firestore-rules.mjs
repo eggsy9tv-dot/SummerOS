@@ -243,7 +243,7 @@ try {
   await assertFails(superAdmin.doc('payments/extra-deposit').set({...deposit,id:'extra-deposit'}));
   const vb=superAdmin.batch();
   vb.update(superAdmin.doc('payments/deposit-test'),{status:'Verified',verified_by:co.seller});
-  vb.update(superAdmin.doc('orders/'+co.id),{verified_total:200,status:'Confirmed'});
+  vb.update(superAdmin.doc('orders/'+co.id),{verified_total:200,status:'Confirmed',payment_event:'deposit-test'});
   vb.update(superAdmin.doc('order_summaries/'+co.id),{verified_total:200,status:'Confirmed'});
   vb.update(superAdmin.doc('cod/'+co.id),{expected:300});
   await assertSucceeds(vb.commit());
