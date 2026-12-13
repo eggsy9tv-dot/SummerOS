@@ -74,9 +74,12 @@ try {
  fireEvent.click(screen.getByRole("button",{name:"Create order",exact:true}));
  fill("Customer","buyer");fill("Product 1","KIDS");fill("Boxes","4");fill("Payment mode","Split Payment");
  fill("Payment method 1","GCash");fill("Amount 1","500");fireEvent.click(screen.getByRole("button",{name:"Add payment method"}));fill("Payment method 2","Cash");fill("Amount 2","500");
+ fill("Payment date 1",day(-2));fill("Payment time 1 (PHT)","08:15");fill("Payment date 2",day(-1));fill("Payment time 2 (PHT)","16:45");
+ assert.equal(screen.queryByLabelText("Payment date"),null);assert.equal(screen.queryByLabelText("Payment time (PHT)"),null);
  const orderDialog=screen.getByRole("dialog");assert.ok(within(orderDialog).getByText("Balance after verification").parentElement.textContent.includes(peso(1000)));
  fireEvent.click(within(orderDialog).getByRole("button",{name:"Save",exact:true}));await waitFor(()=>assert.equal(harness.actions.length,1));await waitFor(()=>assert.equal(screen.queryByRole("dialog"),null));
  assert.equal(harness.actions[0].action,"order");assert.equal(harness.actions[0].body.paymentParts.length,2);assert.ok(harness.actions[0].body.requestId);
+ assert.equal(harness.actions[0].body.paymentParts[0].paymentDate,day(-2));assert.equal(harness.actions[0].body.paymentParts[0].paymentTime,"08:15");assert.equal(harness.actions[0].body.paymentParts[1].paymentDate,day(-1));assert.equal(harness.actions[0].body.paymentParts[1].paymentTime,"16:45");
  console.log("UI: order editing, inclusive date/status filters, date sorting, split methods, totals and submit payload passed.");
 
  await mount();nav("Reservations");labels(["Total order amount","Initial down payment","Additional payment","Remaining balance","Payment status"]);
@@ -128,8 +131,16 @@ try {
  assert.ok(screen.getByText("Overpayment after verification").parentElement.textContent.includes(peso(150)));
  fireEvent.click(screen.getByRole("checkbox",{name:"Split Payment"}));fill("Payment method 1","GCash");fill("Amount 1","50");
  fireEvent.click(screen.getByRole("button",{name:"Add payment method"}));assert.equal(screen.getByLabelText("Payment method 2").required,false);assert.equal(screen.getByLabelText("Amount 2").required,false);
- close();nav("Collectibles");assert.ok(within(rowFor("SUM-FULL")).getByRole("button",{name:"Update payment",exact:true}));
- console.log("UI: payment editing and audit fields, live overpayment totals, zero-balance payment entry and unused split rows passed.");
+ const date2=screen.getByLabelText("Payment date 2").value;fill("Payment date 1",day(-3));fill("Payment time 1 (PHT)","09:00");assert.equal(screen.getByLabelText("Payment date 2").value,date2);
+ fill("Payment method 2","Cash");fill("Amount 2","25");fill("Payment date 2",day(-1));fill("Payment time 2 (PHT)","17:30");
+ fireEvent.click(screen.getByRole("button",{name:"Add payment method"}));assert.equal(screen.getByLabelText("Payment date 3").required,false);
+ assert.equal(screen.queryByLabelText("Payment date"),null);
+ fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"Save",exact:true}));
+ await waitFor(()=>assert.equal(harness.actions.length,2));await waitFor(()=>assert.equal(screen.queryByRole("dialog"),null));
+ assert.equal(harness.actions[1].action,"payment");assert.equal(harness.actions[1].body.paymentParts[0].paymentDate,day(-3));assert.equal(harness.actions[1].body.paymentParts[0].paymentTime,"09:00");assert.equal(harness.actions[1].body.paymentParts[1].paymentDate,day(-1));assert.equal(harness.actions[1].body.paymentParts[1].paymentTime,"17:30");
+ nav("Reservations");fireEvent.click(screen.getByRole("button",{name:"New reservation",exact:true}));fill("Payment mode","Split Payment");assert.ok(screen.getByLabelText("Payment date 1"));assert.ok(screen.getByLabelText("Payment time 1 (PHT)"));assert.equal(screen.queryByLabelText("Payment date"),null);close();
+ nav("Collectibles");assert.ok(within(rowFor("SUM-FULL")).getByRole("button",{name:"Update payment",exact:true}));
+ console.log("UI: payment editing and audit fields, live overpayment totals, zero-balance payment entry, unused split rows and independent split receipt dates/times passed.");
 
  await mount("Super Admin");nav("Inventory");labels(["Capital","Profit"]);
  await mount("Client Viewer");assert.equal(screen.queryByRole("button",{name:"Dashboard",exact:true}),null);assert.equal(screen.queryByRole("button",{name:"Collectibles",exact:true}),null);nav("Inventory");assert.equal(screen.queryByRole("columnheader",{name:"Capital",exact:true}),null);assert.equal(screen.queryByRole("columnheader",{name:"Profit",exact:true}),null);
